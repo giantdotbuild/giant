@@ -129,6 +129,45 @@ pub fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, Stri
     Ok(out)
 }
 
+/// Expand `$VAR`, `${VAR}` and `${VAR:-default}` in a config env value.
+/// `$$` is a literal `$`. Unset variables expand to the empty string.
+pub fn expand_env(value: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(pos) = rest.find('$') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..];
+        if let Some(tail) = after.strip_prefix('$') {
+            out.push('$');
+            rest = tail;
+        } else if let Some(braced) = after.strip_prefix('{') {
+            let Some(end) = braced.find('}') else {
+                out.push_str(&rest[pos..]);
+                return out;
+            };
+            let inner = &braced[..end];
+            match inner.split_once(":-") {
+                Some((name, default)) => match lookup(name).filter(|v| !v.is_empty()) {
+                    Some(v) => out.push_str(&v),
+                    None => out.push_str(default),
+                },
+                None => out.push_str(&lookup(inner).unwrap_or_default()),
+            }
+            rest = &braced[end + 1..];
+        } else if after.starts_with(|c: char| is_name(c) && !c.is_ascii_digit()) {
+            let end = after.find(|c: char| !is_name(c)).unwrap_or(after.len());
+            out.push_str(&lookup(&after[..end]).unwrap_or_default());
+            rest = &after[end..];
+        } else {
+            out.push('$');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +221,21 @@ mod tests {
         assert!(substitute("{{nope}}", &vars, &raw).is_err());
         assert_eq!(substitute("tpl '{{ .Name }}'", &vars, &raw).unwrap(), "tpl '{{ .Name }}'");
         assert_eq!(substitute("awk '{print}' {{", &vars, &raw).unwrap(), "awk '{print}' {{");
+    }
+
+    fn lookup(name: &str) -> Option<String> {
+        match name {
+            "HOME" => Some("/home/me".into()),
+            "EMPTY" => Some(String::new()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn expands_env() {
+        assert_eq!(expand_env("$HOME/bin:${HOME}/x", lookup), "/home/me/bin:/home/me/x");
+        assert_eq!(expand_env("${NOPE:-fallback} ${EMPTY:-d} ${HOME:-d}", lookup), "fallback d /home/me");
+        assert_eq!(expand_env("$NOPE|$$HOME|$1|cost: 5$", lookup), "|$HOME|$1|cost: 5$");
+        assert_eq!(expand_env("${unterminated", lookup), "${unterminated");
     }
 }

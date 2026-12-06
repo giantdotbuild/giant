@@ -450,3 +450,13 @@ fn watch_reruns_on_change() {
     let _ = child.wait();
     assert!(first && second, "log: {:?}", fs::read_to_string(p.root().join("log.txt")));
 }
+
+#[test]
+fn env_values_expand() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[env]\nBIN = '$GIANT_ROOT/bin'\n"),
+        ("app/giant.toml", "[env]\nPATHS = '${BIN}:${MISSING:-none}'\n[task]\nshow = 'echo $PATHS'\n"),
+    ]);
+    let out = p.run(&["//app:show"]).ok().stdout;
+    assert_eq!(out.trim(), format!("{}/bin:none", p.root().display()));
+}

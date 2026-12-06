@@ -74,13 +74,22 @@ impl Job {
             .with_context(|| format!("in {}", node.label))?
             .unwrap_or_default();
 
-        let mut env = ws.root_package().env.clone();
-        env.extend(pkg.env.clone());
-        env.extend(t.env.clone());
-        env.insert("GIANT_ROOT".into(), root_s);
-        env.insert("GIANT_PACKAGE".into(), node.label.pkg.clone());
-        env.insert("GIANT_PACKAGE_DIR".into(), pkg_dir_s);
-        env.insert("GIANT_TASK".into(), node.label.to_string());
+        let builtin = [
+            ("GIANT_ROOT", root_s),
+            ("GIANT_PACKAGE", node.label.pkg.clone()),
+            ("GIANT_PACKAGE_DIR", pkg_dir_s),
+            ("GIANT_TASK", node.label.to_string()),
+        ];
+        let mut env: BTreeMap<String, String> = builtin.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+        // Layers apply root, package, task; each value can refer to the GIANT_*
+        // variables, earlier entries and the process environment.
+        for layer in [&ws.root_package().env, &pkg.env, &t.env] {
+            for (k, v) in layer {
+                let value = args::expand_env(v, |n| env.get(n).cloned().or_else(|| std::env::var(n).ok()));
+                env.insert(k.clone(), value);
+            }
+        }
+        env.extend(builtin.map(|(k, v)| (k.to_string(), v)));
 
         let cache = match &t.inputs {
             None => None,
