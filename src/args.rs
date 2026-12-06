@@ -129,6 +129,28 @@ pub fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, Stri
     Ok(out)
 }
 
+/// Does a script refer to its positional parameters (`$1`, `${2}`, `$@`, `$*`, `$#`)?
+pub fn uses_positional(script: &str) -> bool {
+    let is_param = |c: u8| c.is_ascii_digit() || matches!(c, b'@' | b'*' | b'#');
+    let b = script.as_bytes();
+    (0..b.len()).any(|i| {
+        let escaped = i > 0 && b[i - 1] == b'$';
+        if b[i] != b'$' || escaped {
+            return false;
+        }
+        match b.get(i + 1) {
+            // `${#}` is the count, but `${#VAR}` is a length.
+            Some(b'{') => match b.get(i + 2) {
+                Some(b'#') => b.get(i + 3) == Some(&b'}'),
+                Some(&c) => is_param(c),
+                None => false,
+            },
+            Some(&c) => is_param(c),
+            None => false,
+        }
+    })
+}
+
 /// Expand `$VAR`, `${VAR}` and `${VAR:-default}` in a config env value.
 /// `$$` is a literal `$`. Unset variables expand to the empty string.
 pub fn expand_env(value: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
@@ -228,6 +250,16 @@ mod tests {
             "HOME" => Some("/home/me".into()),
             "EMPTY" => Some(String::new()),
             _ => None,
+        }
+    }
+
+    #[test]
+    fn positional_detection() {
+        for s in ["echo $1", "f \"$@\"", "echo ${2}", "echo $*", "[ $# -gt 0 ]", "x ${1:-d}", "n=${#}"] {
+            assert!(uses_positional(s), "{s}");
+        }
+        for s in ["cargo test", "echo $HOME", "echo $$1", "price 5$", "echo ${#HOME}"] {
+            assert!(!uses_positional(s), "{s}");
         }
     }
 

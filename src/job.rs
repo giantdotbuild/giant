@@ -66,13 +66,24 @@ impl Job {
         let root_s = ws.root.to_string_lossy().to_string();
         let pkg_dir_s = pkg.dir.to_string_lossy().to_string();
         let raw = [("root", root_s.clone()), ("dir", pkg_dir_s.clone())];
-        let steps = t
+        let mut steps = t
             .run
             .as_ref()
             .map(|r| r.steps().iter().map(|s| args::substitute(s, &bound, &raw)).collect::<Result<Vec<_>>>())
             .transpose()
             .with_context(|| format!("in {}", node.label))?
             .unwrap_or_default();
+        // `test = "cargo test"` with `giant test my_test` should run
+        // `cargo test my_test`: extra words go on the end of the last command,
+        // unless the script already uses positional parameters.
+        if params.is_empty()
+            && !node.args.is_empty()
+            && !steps.iter().any(|s| args::uses_positional(s))
+            && let Some(last) = steps.last_mut()
+        {
+            last.push(' ');
+            last.push_str(&shell_words::join(&node.args));
+        }
 
         let builtin = [
             ("GIANT_ROOT", root_s),

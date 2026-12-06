@@ -488,3 +488,11 @@ fn completion_candidates() {
     assert!(!out.contains("_hidden") && !out.contains("__complete"), "{out}");
     assert!(p.run(&["completions", "zsh"]).ok().stdout.contains("compdef _giant giant"));
 }
+
+#[test]
+fn extra_words_are_appended() {
+    let p = Project::new(&[("giant.toml", "[task]\nt = 'echo got'\nuses = 'echo first=$1'\n")]);
+    assert_eq!(p.run(&["t", "a b", "c"]).ok().stdout, "got a b c\n");
+    assert_eq!(p.run(&["t", "--", "--flag"]).ok().stdout, "got --flag\n");
+    assert_eq!(p.run(&["uses", "x", "y"]).ok().stdout, "first=x\n");
+}
