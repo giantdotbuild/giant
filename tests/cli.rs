@@ -1,0 +1,347 @@
+//! End-to-end tests driving the `giant` binary.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Project {
+    dir: tempfile::TempDir,
+    cache: PathBuf,
+}
+
+impl Project {
+    fn new(files: &[(&str, &str)]) -> Project {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(".test-cache");
+        let p = Project { dir, cache };
+        for (rel, text) in files {
+            p.write(rel, text);
+        }
+        p
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.root().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.root().join(rel)).unwrap()
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_giant"));
+        c.args(args)
+            .current_dir(self.root())
+            .env("GIANT_CACHE_DIR", &self.cache)
+            .env("NO_COLOR", "1")
+            .env_remove("GIANT_REMOTE_CACHE");
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Run {
+        Run::from(self.cmd(args).output().unwrap())
+    }
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl From<Output> for Run {
+    fn from(o: Output) -> Run {
+        Run {
+            code: o.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
+    }
+}
+
+impl Run {
+    #[track_caller]
+    fn ok(self) -> Run {
+        assert_eq!(self.code, 0, "stdout:\n{}\nstderr:\n{}", self.stdout, self.stderr);
+        self
+    }
+
+    fn all(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+}
+
+#[test]
+fn runs_a_task_with_args() {
+    let p = Project::new(&[(
+        "giant.toml",
+        r#"
+        [task]
+        hello = "echo hello $1"
+
+        [task.greet]
+        args = ["name", "punct=!"]
+        run = "echo Hi {{name}}{{punct}}"
+        "#,
+    )]);
+    assert_eq!(p.run(&["hello", "world"]).ok().stdout, "hello world\n");
+    assert_eq!(p.run(&["greet", "Ada Lovelace"]).ok().stdout, "Hi Ada Lovelace!\n");
+    assert_eq!(p.run(&["greet", "Bo", "?"]).ok().stdout, "Hi Bo?\n");
+    let r = p.run(&["greet"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("missing argument `name`"), "{}", r.stderr);
+}
+
+#[test]
+fn several_tasks_run_in_order() {
+    let p = Project::new(&[("giant.toml", "[task]\na = 'echo a >> log'\nb = 'echo b >> log'\nc = 'echo c >> log'\n")]);
+    p.run(&["c", "a", "b"]).ok();
+    assert_eq!(p.read("log"), "c\na\nb\n");
+}
+
+#[test]
+fn bare_invocation_lists_tasks() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.build]\nrun='x'\ndescription='Build it'\n[task._internal]\nrun='y'\n[task.deploy]\nrun='z'\nargs=['env']\n",
+    )]);
+    let out = p.run(&[]).ok().stdout;
+    assert!(out.contains("build") && out.contains("Build it"), "{out}");
+    assert!(out.contains("deploy <env>"), "{out}");
+    assert!(!out.contains("_internal"), "{out}");
+}
+
+#[test]
+fn unknown_task_suggests() {
+    let p = Project::new(&[("giant.toml", "[task]\nbuild = 'x'\n")]);
+    let r = p.run(&["biuld"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("did you mean `build`"), "{}", r.stderr);
+}
+
+const CACHED: &str = r#"
+[task.gen]
+run = "mkdir -p out && cat src/*.txt > out/all.txt && echo ran-gen"
+inputs = ["src/*.txt"]
+outputs = ["out/all.txt"]
+
+[task.count]
+run = "wc -l < out/all.txt | tr -d ' ' > out/count.txt && echo ran-count"
+deps = ["gen"]
+inputs = []
+outputs = ["out/count.txt"]
+"#;
+
+#[test]
+fn caches_and_restores_outputs() {
+    let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    let r = p.run(&["count"]).ok();
+    assert!(r.stdout.contains("ran-gen") && r.stdout.contains("ran-count"), "{}", r.all());
+
+    let r = p.run(&["count"]).ok();
+    assert!(!r.stdout.contains("ran-"), "{}", r.all());
+    assert!(r.stderr.contains("up to date"), "{}", r.all());
+
+    // Deleted outputs come back from the cache without running anything.
+    fs::remove_dir_all(p.root().join("out")).unwrap();
+    let r = p.run(&["count"]).ok();
+    assert!(!r.stdout.contains("ran-"), "{}", r.all());
+    assert!(r.stderr.contains("cached"), "{}", r.all());
+    assert_eq!(p.read("out/count.txt"), "1\n");
+
+    p.write("src/b.txt", "b\n");
+    let r = p.run(&["count"]).ok();
+    assert!(r.stdout.contains("ran-gen") && r.stdout.contains("ran-count"), "{}", r.all());
+    assert!(r.stderr.contains("file src/b.txt added"), "{}", r.all());
+    assert_eq!(p.read("out/count.txt"), "2\n");
+
+    // Back to the old inputs: both are cache hits again.
+    fs::remove_file(p.root().join("src/b.txt")).unwrap();
+    let r = p.run(&["count"]).ok();
+    assert!(!r.stdout.contains("ran-"), "{}", r.all());
+    assert_eq!(p.read("out/count.txt"), "1\n");
+
+    let r = p.run(&["--force", "count"]).ok();
+    assert!(r.stdout.contains("ran-gen") && r.stdout.contains("ran-count"), "{}", r.all());
+}
+
+#[test]
+fn early_cutoff_when_outputs_are_identical() {
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            r#"
+            [task.norm]
+            run = "mkdir -p out && tr -d ' ' < in.txt > out/norm.txt && echo ran-norm"
+            inputs = ["in.txt"]
+            outputs = ["out/norm.txt"]
+
+            [task.use]
+            run = "cp out/norm.txt out/used.txt && echo ran-use"
+            deps = ["norm"]
+            inputs = []
+            outputs = ["out/used.txt"]
+            "#,
+        ),
+        ("in.txt", "a b\n"),
+    ]);
+    p.run(&["use"]).ok();
+    p.write("in.txt", "a  b\n");
+    let r = p.run(&["use"]).ok();
+    assert!(r.stdout.contains("ran-norm"), "{}", r.all());
+    assert!(!r.stdout.contains("ran-use"), "{}", r.all());
+}
+
+#[test]
+fn cache_is_shared_across_checkouts() {
+    let a = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    a.run(&["count"]).ok();
+    let b = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    let r = b.cmd(&["count"]).env("GIANT_CACHE_DIR", &a.cache).output().unwrap();
+    let r = Run::from(r).ok();
+    assert!(!r.stdout.contains("ran-"), "{}", r.all());
+    assert_eq!(b.read("out/count.txt"), "1\n");
+}
+
+#[test]
+fn failure_skips_dependents_and_sets_exit_code() {
+    let p = Project::new(&[(
+        "giant.toml",
+        r#"
+        [task]
+        bad = "exit 7"
+        slow = "sleep 0.3; echo slow-done"
+        [task.after]
+        run = "echo should-not-run"
+        deps = ["bad", "slow"]
+        "#,
+    )]);
+    let r = p.run(&["after"]);
+    assert_eq!(r.code, 7, "{}", r.all());
+    assert!(!r.stdout.contains("should-not-run"), "{}", r.all());
+    assert!(r.stdout.contains("slow-done"), "running tasks finish: {}", r.all());
+    assert!(r.stderr.contains("skipped"), "{}", r.all());
+}
+
+#[test]
+fn env_inputs_affect_the_key() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.t]\nrun = 'echo tag=$TAG > out.txt; echo ran'\ninputs = ['$TAG']\noutputs = ['out.txt']\n",
+    )]);
+    let run = |tag: &str| Run::from(p.cmd(&["t"]).env("TAG", tag).output().unwrap()).ok();
+    assert!(run("1").stdout.contains("ran"));
+    assert!(!run("1").stdout.contains("ran"));
+    let r = run("2");
+    assert!(r.stdout.contains("ran"));
+    assert!(r.stderr.contains("$TAG changed"), "{}", r.all());
+}
+
+#[test]
+fn depfile_narrows_inputs() {
+    // The "compiler" reads only the files listed in main.list.
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            r#"
+            [task.build]
+            run = "cat $(cat main.list) > out.txt && printf 'out.txt: %s\n' \"$(cat main.list | tr '\n' ' ')\" > out.d && echo ran"
+            inputs = ["main.list", "*.h"]
+            outputs = ["out.txt"]
+            depfile = "out.d"
+            "#,
+        ),
+        ("main.list", "a.h\nmain.list\n"),
+        ("a.h", "a\n"),
+        ("b.h", "b\n"),
+    ]);
+    assert!(p.run(&["build"]).ok().stdout.contains("ran"));
+    // b.h isn't read: changing it is a narrowed cache hit.
+    p.write("b.h", "b changed\n");
+    assert!(!p.run(&["build"]).ok().stdout.contains("ran"));
+    // a.h is read: rerun.
+    p.write("a.h", "a changed\n");
+    assert!(p.run(&["build"]).ok().stdout.contains("ran"));
+    // A new file might be picked up (search paths): rerun.
+    p.write("c.h", "c\n");
+    assert!(p.run(&["build"]).ok().stdout.contains("ran"));
+}
+
+#[test]
+fn packages_and_recursive_patterns() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[task.all]\ndeps = ['//...:test']\n"),
+        ("a/giant.toml", "[task]\ntest = 'echo test-a'\n"),
+        ("b/c/giant.toml", "[task]\ntest = 'echo test-c'\nbuild = 'echo build-c'\n"),
+    ]);
+    let r = p.run(&["//...:test"]).ok();
+    assert!(r.stdout.contains("test-a") && r.stdout.contains("test-c"), "{}", r.all());
+
+    // From inside a package, bare names resolve there first.
+    let r = Run::from(p.cmd(&["build"]).current_dir(p.root().join("b/c")).output().unwrap()).ok();
+    assert_eq!(r.stdout, "build-c\n");
+    let r = Run::from(p.cmd(&["-C", "b/c", "build"]).output().unwrap()).ok();
+    assert_eq!(r.stdout, "build-c\n");
+}
+
+#[test]
+fn why_explains() {
+    let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    p.run(&["count"]).ok();
+    assert!(p.run(&["why", "count"]).ok().stdout.contains("count: cache hit"));
+    p.write("src/a.txt", "changed\n");
+    let out = p.run(&["why", "count"]).ok().stdout;
+    assert!(out.contains("gen: will run") && out.contains("file src/a.txt changed"), "{out}");
+    assert!(out.contains("dependency gen will rerun"), "{out}");
+}
+
+#[test]
+fn log_replays_last_output() {
+    let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    p.run(&["count"]).ok();
+    assert_eq!(p.run(&["log", "gen"]).ok().stdout, "ran-gen\n");
+}
+
+#[test]
+fn events_stream() {
+    let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    p.run(&["--events", "events.jsonl", "count"]).ok();
+    let kinds: Vec<String> = p
+        .read("events.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["event"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds.first().map(String::as_str), Some("build_started"));
+    assert_eq!(kinds.last().map(String::as_str), Some("build_finished"));
+    assert!(kinds.iter().any(|k| k == "cache_miss"));
+    assert_eq!(kinds.iter().filter(|k| *k == "task_finished").count(), 2);
+}
+
+#[test]
+fn dry_run_prints_plan() {
+    let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    let out = p.run(&["-n", "count"]).ok().stdout;
+    assert!(out.contains("gen") && out.contains("count"), "{out}");
+    assert!(!p.root().join("out").exists());
+}
+
+#[test]
+fn init_creates_config() {
+    let p = Project::new(&[("Cargo.toml", "[package]\nname='x'\n")]);
+    p.run(&["init"]).ok();
+    assert!(p.read("giant.toml").contains("cargo test"));
+    assert_eq!(p.run(&["init"]).code, 2);
+}
+
+#[test]
+fn query_and_graph() {
+    let p = Project::new(&[("giant.toml", CACHED)]);
+    assert_eq!(p.run(&["query", "deps(count)"]).ok().stdout, "//:count\n//:gen\n");
+    assert_eq!(p.run(&["graph", "count"]).ok().stdout, "count\n└── gen\n");
+}

@@ -1,0 +1,404 @@
+//! Command-line interface.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+
+use crate::args;
+use crate::cache::Store;
+use crate::events::{self, Bus};
+use crate::exec;
+use crate::files::Hasher;
+use crate::job::{Job, LastRun};
+use crate::label::{self, Label};
+use crate::plan::Plan;
+use crate::query;
+use crate::ui::{self, Style, Verbosity};
+use crate::workspace::Workspace;
+
+#[derive(Parser)]
+#[command(
+    name = "giant",
+    version,
+    about = "Run tasks. Cache them when you declare inputs and outputs.",
+    allow_external_subcommands = true,
+    disable_help_subcommand = true,
+    after_help = "Run `giant` with no arguments to list tasks, or `giant <task> [args]` to run one."
+)]
+struct Cli {
+    /// Run this many tasks at once [default: number of CPUs]
+    #[arg(short, long, global = true)]
+    jobs: Option<usize>,
+    /// Ignore the cache and run everything
+    #[arg(short, long, global = true)]
+    force: bool,
+    /// Keep going after a failure, running tasks that don't depend on it
+    #[arg(short, long, global = true)]
+    keep_going: bool,
+    /// Only print errors
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    quiet: bool,
+    /// Print commands and cache decisions
+    #[arg(short, long, global = true)]
+    verbose: bool,
+    /// Write the event stream as JSON lines (`-` for stdout, or a file path)
+    #[arg(long, global = true, value_name = "SINK")]
+    events: Vec<String>,
+    /// Show what would run without running it
+    #[arg(short = 'n', long, global = true)]
+    dry_run: bool,
+    /// Run as if started in this directory
+    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    dir: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run tasks (use when a task name clashes with a built-in command)
+    Run {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        tasks: Vec<String>,
+    },
+    /// List tasks
+    #[command(alias = "ls")]
+    List {
+        /// Every package in the workspace, not just this one
+        #[arg(short, long)]
+        all: bool,
+    },
+    /// Explain why a task would run (or why it wouldn't)
+    Why { task: String },
+    /// Show the output of a task's last run
+    Log { task: String },
+    /// Query the task graph: `deps(x)`, `rdeps(x)`, or a task pattern
+    Query { expr: String },
+    /// Print the task graph
+    Graph {
+        /// Tasks to start from [default: every task]
+        tasks: Vec<String>,
+        #[arg(long, default_value = "tree", value_parser = ["tree", "dot", "mermaid"])]
+        format: String,
+    },
+    /// Tasks affected by changes since a revision
+    Affected {
+        /// Base revision (jj revset or git ref)
+        #[arg(long, default_value = "main")]
+        since: String,
+        /// Run the affected tasks instead of listing them
+        #[arg(long)]
+        run: bool,
+        /// Only tasks with these names, e.g. `test`
+        names: Vec<String>,
+    },
+    /// Inspect or clear the cache
+    Cache {
+        #[command(subcommand)]
+        cmd: CacheCmd,
+    },
+    /// Create a giant.toml, with tasks guessed from the project
+    Init,
+    #[command(external_subcommand)]
+    External(Vec<String>),
+}
+
+#[derive(Subcommand)]
+enum CacheCmd {
+    /// Entry counts and size
+    Stats,
+    /// Delete the local cache
+    Clean,
+    /// Print the cache directory
+    Dir,
+}
+
+pub fn main() -> Result<i32> {
+    let cli = Cli::parse();
+    let cwd = match &cli.dir {
+        Some(d) => std::fs::canonicalize(d).with_context(|| format!("no such directory {}", d.display()))?,
+        None => std::env::current_dir()?,
+    };
+    if let Some(Cmd::Init) = cli.cmd {
+        return crate::init::run(&cwd);
+    }
+    let ws = Workspace::discover(&cwd)?;
+    let ctx = ws.context_package(&cwd)?;
+    match &cli.cmd {
+        None => list(&ws, &ctx, false),
+        Some(Cmd::List { all }) => list(&ws, &ctx, *all),
+        Some(Cmd::Run { tasks } | Cmd::External(tasks)) => execute(&cli, &ws, &parse_requests(&ws, &ctx, tasks)?),
+        Some(Cmd::Why { task }) => why(&ws, &ctx, task),
+        Some(Cmd::Log { task }) => log(&ws, &ctx, task),
+        Some(Cmd::Query { expr }) => {
+            for l in query::eval(&ws, &ctx, expr)? {
+                println!("{l}");
+            }
+            Ok(0)
+        }
+        Some(Cmd::Graph { tasks, format }) => {
+            print!("{}", query::graph(&ws, &ctx, tasks, format)?);
+            Ok(0)
+        }
+        Some(Cmd::Affected { since, run: do_run, names }) => {
+            let labels = query::affected(&ws, since, names)?;
+            if *do_run {
+                if labels.is_empty() {
+                    eprintln!("nothing affected since {since}");
+                    return Ok(0);
+                }
+                let requests: Vec<_> = labels.into_iter().map(|l| (l, Vec::new())).collect();
+                execute(&cli, &ws, &requests)
+            } else {
+                for l in labels {
+                    println!("{l}");
+                }
+                Ok(0)
+            }
+        }
+        Some(Cmd::Cache { cmd }) => cache_cmd(&ws, cmd),
+        Some(Cmd::Init) => unreachable!("handled above"),
+    }
+}
+
+fn open_store(ws: &Workspace) -> Store {
+    let c = &ws.settings.cache;
+    let dir = c.dir.as_ref().map_or_else(Store::default_dir, |d| ws.root.join(d));
+    let remote = std::env::var("GIANT_REMOTE_CACHE").ok().or_else(|| c.remote.clone()).filter(|r| !r.is_empty());
+    Store::open(dir, remote, c.upload.unwrap_or(true))
+}
+
+/// Split command-line words into task requests. A task that declares `args`
+/// takes as many words as it accepts; one that doesn't is followed by more
+/// task names, or takes the remaining words as positional arguments if the
+/// next word isn't a task. `--` ends the task list.
+fn parse_requests(ws: &Workspace, ctx: &str, words: &[String]) -> Result<Vec<(Label, Vec<String>)>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = &words[i];
+        i += 1;
+        if w == "--" {
+            bail!("`--` must follow a task name");
+        }
+        let labels = ws.resolve(&label::parse_ref(w, ctx)?, ctx, None, true)?;
+        let task = ws.task(&labels[0])?;
+        let params = args::parse_spec(&task.args).with_context(|| format!("in {}", labels[0]))?;
+        let rest = &words[i..];
+        let taken: Vec<String> = if rest.first().is_some_and(|w| w == "--") {
+            i = words.len();
+            rest[1..].to_vec()
+        } else if !params.is_empty() {
+            let n = args::takes(&params, rest.len());
+            i += n;
+            rest[..n].to_vec()
+        } else if rest.first().is_some_and(|next| is_task(ws, ctx, next)) {
+            Vec::new()
+        } else {
+            i = words.len();
+            rest.to_vec()
+        };
+        out.extend(labels.into_iter().map(|l| (l, taken.clone())));
+    }
+    Ok(out)
+}
+
+fn is_task(ws: &Workspace, ctx: &str, word: &str) -> bool {
+    label::parse_ref(word, ctx).is_ok_and(|r| ws.resolve(&r, ctx, None, true).is_ok())
+}
+
+fn execute(cli: &Cli, ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Result<i32> {
+    let plan = Plan::build(ws, requests)?;
+    let jobs = plan.nodes.iter().map(|n| Job::from_node(ws, n)).collect::<Result<Vec<_>>>()?;
+
+    if cli.dry_run {
+        let style = Style::detect();
+        for j in &jobs {
+            let kind = if j.cache.is_some() { style.cyan(" (cached)") } else { String::new() };
+            println!("{}{kind}", style.bold(&j.label.short()));
+            for s in &j.steps {
+                println!("  {}", style.dim(&format!("$ {}", s.trim())));
+            }
+        }
+        return Ok(0);
+    }
+
+    let verbosity = match (cli.quiet, cli.verbose) {
+        (true, _) => Verbosity::Quiet,
+        (_, true) => Verbosity::Verbose,
+        _ => Verbosity::Normal,
+    };
+    let runnable = jobs.iter().filter(|j| !j.steps.is_empty()).count();
+    let width = jobs.iter().map(|j| j.label.short().len()).max().unwrap_or(0);
+    let bus = Bus::default();
+    bus.add(Box::new(ui::Terminal::new(verbosity, runnable > 1, width)));
+    for spec in ws.settings.events.sinks.iter().chain(&cli.events) {
+        bus.add(events::open_sink(spec, &ws.root)?);
+    }
+
+    let opts = exec::Options {
+        jobs: cli
+            .jobs
+            .or(ws.settings.jobs)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())),
+        keep_going: cli.keep_going,
+    };
+    let ctx = exec::Ctx {
+        store: Arc::new(open_store(ws)),
+        hasher: Arc::new(Hasher::load(&ws.root, &ws.state_dir())),
+        bus: bus.clone(),
+        state_dir: ws.state_dir(),
+        force: cli.force,
+    };
+    let code = exec::run(&plan, jobs, ctx, &opts);
+    bus.finish();
+    Ok(code)
+}
+
+fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
+    let style = Style::detect();
+    let pkgs = if all {
+        ws.all_packages()?
+    } else {
+        let mut v = vec![ws.package(ctx)?.context("context package")?];
+        if !ctx.is_empty() {
+            v.push(ws.root_package());
+        }
+        v
+    };
+    let mut first = true;
+    for pkg in pkgs {
+        let tasks: Vec<_> = pkg.tasks.iter().filter(|(n, t)| !t.hidden && !n.starts_with('_')).collect();
+        if tasks.is_empty() {
+            continue;
+        }
+        if !first {
+            println!();
+        }
+        first = false;
+        if all || !ctx.is_empty() {
+            println!("{}", style.bold(&format!("//{}", pkg.rel)));
+        }
+        let rows: Vec<(String, String)> = tasks
+            .iter()
+            .map(|(name, t)| {
+                let params = args::parse_spec(&t.args).map(|p| args::usage(&p)).unwrap_or_default();
+                let head = if params.is_empty() { name.to_string() } else { format!("{name} {params}") };
+                let mut desc = t.description.clone().unwrap_or_default();
+                if !t.aliases.is_empty() {
+                    desc = format!("{desc} {}", style.dim(&format!("[{}]", t.aliases.join(", "))));
+                }
+                if t.inputs.is_some() || t.rule.is_some() {
+                    desc = format!("{desc} {}", style.cyan("◆"));
+                }
+                (head, desc.trim().to_string())
+            })
+            .collect();
+        let w = rows.iter().map(|(h, _)| h.len()).max().unwrap_or(0);
+        for (h, d) in rows {
+            println!("  {h:<w$}  {d}");
+        }
+    }
+    if first {
+        println!(
+            "no tasks yet; add one to {}:\n\n  [task]\n  hello = \"echo hello\"",
+            ws.root.join(crate::config::FILE_NAME).display()
+        );
+    }
+    Ok(0)
+}
+
+fn resolve_one(ws: &Workspace, ctx: &str, task: &str) -> Result<Label> {
+    let labels = ws.resolve(&label::parse_ref(task, ctx)?, ctx, None, true)?;
+    match labels.as_slice() {
+        [l] => Ok(l.clone()),
+        _ => bail!("`{task}` matches {} tasks; name one", labels.len()),
+    }
+}
+
+fn why(ws: &Workspace, ctx: &str, task: &str) -> Result<i32> {
+    let label = resolve_one(ws, ctx, task)?;
+    let plan = Plan::build(ws, &[(label, Vec::new())])?;
+    let hasher = Hasher::load(&ws.root, &ws.state_dir());
+    let store = open_store(ws);
+    let style = Style::detect();
+    // Whether each cacheable node will rerun. Nodes come in dependency order,
+    // so a node's deps are decided before it.
+    let mut reruns = vec![false; plan.nodes.len()];
+    for (i, node) in plan.nodes.iter().enumerate() {
+        let job = Job::from_node(ws, node)?;
+        let name = style.bold(&node.label.short());
+        if job.cache.is_none() {
+            if !job.steps.is_empty() {
+                println!("{name}: always runs (no `inputs` declared)");
+            }
+            continue;
+        }
+        let deps = node
+            .deps
+            .iter()
+            .filter_map(|&d| {
+                let l = &plan.nodes[d].label;
+                LastRun::load(&ws.state_dir(), l).map(|r| (l.short(), r.output_digest))
+            })
+            .collect();
+        let parts = job.key_parts(&hasher, deps)?;
+        let dep_reruns: Vec<String> =
+            node.deps.iter().filter(|&&d| reruns[d]).map(|&d| plan.nodes[d].label.short()).collect();
+        if dep_reruns.is_empty() && store.get_action(&parts.key()).is_some() {
+            println!("{name}: {}", style.green("cache hit"));
+            continue;
+        }
+        reruns[i] = true;
+        let mut reasons = match LastRun::load(&ws.state_dir(), &node.label) {
+            None => vec!["no previous run".to_string()],
+            Some(last) => parts.diff(&last.parts),
+        };
+        reasons.extend(dep_reruns.iter().map(|d| format!("dependency {d} will rerun; its outputs may change")));
+        if reasons.is_empty() {
+            reasons.push("inputs unchanged, but the cache entry is gone".into());
+        }
+        println!("{name}: {}", style.red("will run"));
+        for r in reasons {
+            println!("  - {r}");
+        }
+    }
+    Ok(0)
+}
+
+fn log(ws: &Workspace, ctx: &str, task: &str) -> Result<i32> {
+    let label = resolve_one(ws, ctx, task)?;
+    let last = LastRun::load(&ws.state_dir(), &label)
+        .with_context(|| format!("{label} has no recorded run (only cached tasks keep logs)"))?;
+    match last.log {
+        Some(hash) => {
+            let bytes = open_store(ws).read_blob(&hash)?;
+            std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
+        }
+        None => eprintln!("{label} printed nothing"),
+    }
+    Ok(0)
+}
+
+fn cache_cmd(ws: &Workspace, cmd: &CacheCmd) -> Result<i32> {
+    let store = open_store(ws);
+    match cmd {
+        CacheCmd::Dir => println!("{}", store.dir().display()),
+        CacheCmd::Stats => {
+            let (actions, blobs, bytes) = store.stats();
+            println!("{}\n  {actions} actions, {blobs} blobs, {:.1} MiB", store.dir().display(), mib(bytes));
+        }
+        CacheCmd::Clean => {
+            let freed = store.clean()?;
+            let _ = std::fs::remove_dir_all(ws.state_dir().join("runs"));
+            println!("freed {:.1} MiB", mib(freed));
+        }
+    }
+    Ok(0)
+}
+
+fn mib(bytes: u64) -> f64 {
+    bytes as f64 / (1024.0 * 1024.0)
+}

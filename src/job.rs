@@ -1,0 +1,317 @@
+//! A task ready to execute, and how its cache key is computed and explained.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::args;
+use crate::files::{self, Globs, Hasher};
+use crate::label::Label;
+use crate::plan::Node;
+use crate::workspace::Workspace;
+
+const KEY_VERSION: &str = "giant-action-v1";
+
+/// Everything needed to run one task, detached from the workspace so it can
+/// move to a worker thread.
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub label: Label,
+    pub steps: Vec<String>,
+    pub shell: Vec<String>,
+    pub args: Vec<String>,
+    pub root: PathBuf,
+    /// Working directory, relative to the workspace root.
+    pub cwd: String,
+    /// Environment set by config (workspace, package, task), plus GIANT_* vars.
+    pub env: BTreeMap<String, String>,
+    pub cache: Option<CacheSpec>,
+    pub interactive: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CacheSpec {
+    /// Workspace-relative include globs.
+    pub inputs: Vec<String>,
+    /// Workspace-relative exclude globs (`!` entries and the task's own outputs).
+    pub excludes: Vec<String>,
+    /// Environment variable names whose values are inputs.
+    pub env_inputs: Vec<String>,
+    /// Workspace-relative output patterns.
+    pub outputs: Vec<String>,
+    /// Workspace-relative dep file path.
+    pub depfile: Option<String>,
+}
+
+impl Job {
+    pub fn from_node(ws: &Workspace, node: &Node) -> Result<Job> {
+        let t = &node.task;
+        let pkg = ws.package(&node.label.pkg)?.context("package vanished")?;
+        let params = args::parse_spec(&t.args).with_context(|| format!("in {}", node.label))?;
+        // Positional parameters: the bound values in order, or the raw words
+        // when the task declares no `args`.
+        let (bound, positional) = if params.is_empty() {
+            (Vec::new(), node.args.clone())
+        } else {
+            let bound = args::bind(&params, &node.args)?;
+            let positional = bound.iter().flat_map(|(_, v)| v.clone()).collect();
+            (bound, positional)
+        };
+        let cwd = match &t.dir {
+            Some(d) => files::to_workspace_pattern(d, &node.label.pkg)?,
+            None => node.label.pkg.clone(),
+        };
+        let root_s = ws.root.to_string_lossy().to_string();
+        let pkg_dir_s = pkg.dir.to_string_lossy().to_string();
+        let raw = [("root", root_s.clone()), ("dir", pkg_dir_s.clone())];
+        let steps = t
+            .run
+            .as_ref()
+            .map(|r| r.steps().iter().map(|s| args::substitute(s, &bound, &raw)).collect::<Result<Vec<_>>>())
+            .transpose()
+            .with_context(|| format!("in {}", node.label))?
+            .unwrap_or_default();
+
+        let mut env = ws.root_package().env.clone();
+        env.extend(pkg.env.clone());
+        env.extend(t.env.clone());
+        env.insert("GIANT_ROOT".into(), root_s);
+        env.insert("GIANT_PACKAGE".into(), node.label.pkg.clone());
+        env.insert("GIANT_PACKAGE_DIR".into(), pkg_dir_s);
+        env.insert("GIANT_TASK".into(), node.label.to_string());
+
+        let cache = match &t.inputs {
+            None => None,
+            Some(inputs) => {
+                let p = &node.label.pkg;
+                let mut spec = CacheSpec {
+                    inputs: Vec::new(),
+                    excludes: Vec::new(),
+                    env_inputs: Vec::new(),
+                    outputs: Vec::new(),
+                    depfile: t.depfile.as_deref().map(|d| files::to_workspace_pattern(d, &cwd)).transpose()?,
+                };
+                for i in inputs {
+                    if let Some(var) = i.strip_prefix('$') {
+                        spec.env_inputs.push(var.to_string());
+                    } else if let Some(ex) = i.strip_prefix('!') {
+                        spec.excludes.push(files::to_workspace_pattern(ex, p)?);
+                    } else {
+                        spec.inputs.push(files::to_workspace_pattern(i, p)?);
+                    }
+                }
+                for o in &t.outputs {
+                    let o = files::to_workspace_pattern(o, p)?;
+                    spec.excludes.push(o.clone());
+                    spec.outputs.push(o);
+                }
+                spec.excludes.extend(spec.depfile.clone());
+                Some(spec)
+            }
+        };
+
+        Ok(Job {
+            label: node.label.clone(),
+            steps,
+            shell: t.shell.clone().unwrap_or_else(|| ws.shell()),
+            args: positional,
+            root: ws.root.clone(),
+            cwd,
+            env,
+            cache,
+            interactive: t.interactive,
+        })
+    }
+
+    /// Compute the key parts for this job given its deps' output digests.
+    pub fn key_parts(&self, hasher: &Hasher, deps: BTreeMap<String, String>) -> Result<KeyParts> {
+        let spec = self.cache.as_ref().context("task is not cacheable")?;
+        let globs = Globs::new(&spec.inputs, &spec.excludes)?;
+        let list = globs.walk(&self.root, true)?;
+        let files = files::hash_all(hasher, &list)?;
+        let env_inputs = spec
+            .env_inputs
+            .iter()
+            .map(|v| (v.clone(), std::env::var(v).ok().map(|val| files::hash_bytes(val.as_bytes()))))
+            .collect();
+        let env = self
+            .env
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "GIANT_ROOT" | "GIANT_PACKAGE_DIR"))
+            .map(|(k, v)| (k.clone(), files::hash_bytes(v.as_bytes())))
+            .collect();
+        Ok(KeyParts {
+            command: self.steps.clone(),
+            shell: self.shell.clone(),
+            args: self.args.clone(),
+            cwd: self.cwd.clone(),
+            env,
+            env_inputs,
+            files,
+            deps,
+            outputs: spec.outputs.clone(),
+        })
+    }
+}
+
+/// The ingredients of an action key, kept so a miss can be explained.
+/// Environment values are stored hashed so secrets don't end up on disk.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyParts {
+    pub command: Vec<String>,
+    pub shell: Vec<String>,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub env: BTreeMap<String, String>,
+    pub env_inputs: BTreeMap<String, Option<String>>,
+    pub files: BTreeMap<String, String>,
+    pub deps: BTreeMap<String, String>,
+    pub outputs: Vec<String>,
+}
+
+impl KeyParts {
+    pub fn key(&self) -> String {
+        let mut h = blake3::Hasher::new();
+        h.update(KEY_VERSION.as_bytes());
+        h.update(&serde_json::to_vec(self).expect("key parts serialize"));
+        h.finalize().to_hex().to_string()
+    }
+
+    /// The narrowed variant used with dep files: content hashes only for files
+    /// the tool reported reading, paths only for the rest (so an added or
+    /// removed file still counts as a change).
+    pub fn narrowed(&self, read: &BTreeSet<String>) -> KeyParts {
+        let mut n = self.clone();
+        for (path, hash) in n.files.iter_mut() {
+            if !read.contains(path) {
+                hash.clear();
+            }
+        }
+        n
+    }
+
+    /// Human-readable differences from `old` to `self`.
+    pub fn diff(&self, old: &KeyParts) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.command != old.command {
+            out.push("command changed".into());
+        }
+        if self.shell != old.shell {
+            out.push("shell changed".into());
+        }
+        if self.args != old.args {
+            out.push(format!("arguments changed: {:?} -> {:?}", old.args, self.args));
+        }
+        if self.cwd != old.cwd {
+            out.push("working directory changed".into());
+        }
+        if self.outputs != old.outputs {
+            out.push("declared outputs changed".into());
+        }
+        diff_maps(&old.env, &self.env, "env", &mut out);
+        let fmt_opt = |o: &Option<String>| o.clone().unwrap_or_else(|| "<unset>".into());
+        let old_e: BTreeMap<_, _> = old.env_inputs.iter().map(|(k, v)| (k.clone(), fmt_opt(v))).collect();
+        let new_e: BTreeMap<_, _> = self.env_inputs.iter().map(|(k, v)| (k.clone(), fmt_opt(v))).collect();
+        diff_maps(&old_e, &new_e, "env input $", &mut out);
+        diff_maps(&old.files, &self.files, "file", &mut out);
+        diff_maps(&old.deps, &self.deps, "dependency output", &mut out);
+        out
+    }
+}
+
+fn diff_maps(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>, what: &str, out: &mut Vec<String>) {
+    let sep = if what.ends_with('$') { "" } else { " " };
+    for (k, v) in new {
+        match old.get(k) {
+            None => out.push(format!("{what}{sep}{k} added")),
+            Some(o) if o != v => out.push(format!("{what}{sep}{k} changed")),
+            Some(_) => {}
+        }
+    }
+    for k in old.keys().filter(|k| !new.contains_key(*k)) {
+        out.push(format!("{what}{sep}{k} removed"));
+    }
+}
+
+/// What we remember locally about a task's last successful run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LastRun {
+    pub label: String,
+    pub key: String,
+    pub output_digest: String,
+    pub parts: KeyParts,
+    /// Files the dep file said were read, if the task has one.
+    #[serde(default)]
+    pub read: Option<BTreeSet<String>>,
+    /// Hash of the run's log in the CAS.
+    #[serde(default)]
+    pub log: Option<String>,
+}
+
+fn state_path(state_dir: &Path, label: &Label) -> PathBuf {
+    let name = files::hash_bytes(label.to_string().as_bytes());
+    state_dir.join("runs").join(format!("{}.json", &name[..32]))
+}
+
+impl LastRun {
+    pub fn load(state_dir: &Path, label: &Label) -> Option<LastRun> {
+        let bytes = std::fs::read(state_path(state_dir, label)).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    pub fn save(&self, state_dir: &Path, label: &Label) -> Result<()> {
+        files::write_atomic(&state_path(state_dir, label), &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts() -> KeyParts {
+        KeyParts {
+            command: vec!["make".into()],
+            files: [("a".to_string(), "1".to_string()), ("b".to_string(), "2".to_string())].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn key_is_stable_and_sensitive() {
+        let a = parts();
+        assert_eq!(a.key(), parts().key());
+        let mut b = parts();
+        b.files.insert("a".into(), "9".into());
+        assert_ne!(a.key(), b.key());
+    }
+
+    #[test]
+    fn diff_explains() {
+        let old = parts();
+        let mut new = parts();
+        new.files.insert("a".into(), "9".into());
+        new.files.remove("b");
+        new.files.insert("c".into(), "3".into());
+        new.command = vec!["make all".into()];
+        new.env_inputs.insert("TAG".into(), None);
+        assert_eq!(
+            new.diff(&old),
+            ["command changed", "env input $TAG added", "file a changed", "file c added", "file b removed"]
+        );
+        assert!(old.diff(&old).is_empty());
+    }
+
+    #[test]
+    fn narrowing_keeps_paths() {
+        let p = parts();
+        let read: BTreeSet<String> = ["a".to_string()].into();
+        let mut changed_unread = parts();
+        changed_unread.files.insert("b".into(), "changed".into());
+        assert_eq!(p.narrowed(&read).key(), changed_unread.narrowed(&read).key());
+        let mut added = parts();
+        added.files.insert("new".into(), "x".into());
+        assert_ne!(p.narrowed(&read).key(), added.narrowed(&read).key());
+    }
+}

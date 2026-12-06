@@ -1,0 +1,30 @@
+[package]
+name = "giant"
+version = "0.1.0"
+edition = "2024"
+description = "A task runner that grows into a content-addressed build tool"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "giant"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }
+globset = "0.4"
+ignore = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shell-words = "1"
+toml = "0.9"
+ureq = "3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

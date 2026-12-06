@@ -1,0 +1,283 @@
+//! Graph queries: `query`, `graph` and `affected`.
+
+use std::collections::{BTreeSet, HashSet};
+use std::fmt::Write;
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+use crate::config;
+use crate::files::{self, Globs};
+use crate::label::{self, Label, TaskRef};
+use crate::plan::Plan;
+use crate::workspace::Workspace;
+
+/// Labels for a pattern. `//pkg` without a task name means every task in it.
+fn targets(ws: &Workspace, ctx: &str, s: &str) -> Result<Vec<Label>> {
+    match label::parse_ref(s, ctx)? {
+        TaskRef::Exact { pkg, name: None } => {
+            let p = ws.package(&pkg)?.with_context(|| format!("no package `//{pkg}`"))?;
+            Ok(p.tasks.keys().map(|n| Label::new(pkg.clone(), n.clone())).collect())
+        }
+        r => ws.resolve(&r, ctx, None, true),
+    }
+}
+
+fn all_labels(ws: &Workspace) -> Result<Vec<Label>> {
+    Ok(ws
+        .all_packages()?
+        .iter()
+        .flat_map(|p| p.tasks.keys().map(move |n| Label::new(p.rel.clone(), n.clone())))
+        .collect())
+}
+
+fn requests(labels: &[Label]) -> Vec<(Label, Vec<String>)> {
+    labels.iter().map(|l| (l.clone(), Vec::new())).collect()
+}
+
+/// Evaluate `deps(expr)`, `rdeps(expr)` or a task pattern.
+pub fn eval(ws: &Workspace, ctx: &str, expr: &str) -> Result<BTreeSet<Label>> {
+    let expr = expr.trim();
+    let call = |name: &str| {
+        expr.strip_prefix(name).and_then(|r| r.trim_start().strip_prefix('(')).and_then(|r| r.strip_suffix(')'))
+    };
+    if let Some(inner) = call("deps") {
+        let start: Vec<Label> = eval(ws, ctx, inner)?.into_iter().collect();
+        let plan = Plan::build(ws, &requests(&start))?;
+        return Ok(plan.nodes.iter().map(|n| n.label.clone()).collect());
+    }
+    if let Some(inner) = call("rdeps") {
+        let targets = eval(ws, ctx, inner)?;
+        let plan = Plan::build(ws, &requests(&all_labels(ws)?))?;
+        let hits: Vec<usize> = (0..plan.nodes.len()).filter(|&i| targets.contains(&plan.nodes[i].label)).collect();
+        return Ok(plan
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| hits.iter().any(|&h| plan.depends_on(*i, h)))
+            .map(|(_, n)| n.label.clone())
+            .collect());
+    }
+    if expr.contains(['(', ')']) {
+        bail!("unknown query `{expr}`; try deps(<task>) or rdeps(<task>)");
+    }
+    Ok(targets(ws, ctx, expr)?.into_iter().collect())
+}
+
+pub fn graph(ws: &Workspace, ctx: &str, tasks: &[String], format: &str) -> Result<String> {
+    let labels = if tasks.is_empty() {
+        all_labels(ws)?
+    } else {
+        let mut v = Vec::new();
+        for t in tasks {
+            v.extend(targets(ws, ctx, t)?);
+        }
+        v
+    };
+    let plan = Plan::build(ws, &requests(&labels))?;
+    let name = |i: usize| {
+        let n = &plan.nodes[i];
+        if n.args.is_empty() { n.label.short() } else { format!("{} {}", n.label.short(), shell_words::join(&n.args)) }
+    };
+    let mut out = String::new();
+    match format {
+        "dot" => {
+            out.push_str("digraph giant {\n  rankdir=LR;\n");
+            for (i, n) in plan.nodes.iter().enumerate() {
+                let shape = if n.task.inputs.is_some() { "box" } else { "ellipse" };
+                writeln!(out, "  n{i} [label={:?}, shape={shape}];", name(i))?;
+                for d in &n.deps {
+                    writeln!(out, "  n{i} -> n{d};")?;
+                }
+            }
+            out.push_str("}\n");
+        }
+        "mermaid" => {
+            out.push_str("graph LR\n");
+            for (i, n) in plan.nodes.iter().enumerate() {
+                writeln!(out, "  n{i}[\"{}\"]", name(i).replace('"', "#quot;"))?;
+                for d in &n.deps {
+                    writeln!(out, "  n{i} --> n{d}")?;
+                }
+            }
+        }
+        _ => {
+            // Roots first: nodes nothing else depends on.
+            let depended: HashSet<usize> = plan.nodes.iter().flat_map(|n| n.deps.iter().copied()).collect();
+            let mut seen = HashSet::new();
+            for i in (0..plan.nodes.len()).filter(|i| !depended.contains(i)) {
+                tree(&plan, i, "", "", &mut seen, &name, &mut out);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn tree(
+    plan: &Plan,
+    i: usize,
+    lead: &str,
+    child_lead: &str,
+    seen: &mut HashSet<usize>,
+    name: &dyn Fn(usize) -> String,
+    out: &mut String,
+) {
+    let deps = &plan.nodes[i].deps;
+    let repeat = !deps.is_empty() && !seen.insert(i);
+    let _ = writeln!(out, "{lead}{}{}", name(i), if repeat { " (…)" } else { "" });
+    if repeat {
+        return;
+    }
+    for (k, &d) in deps.iter().enumerate() {
+        let last = k + 1 == deps.len();
+        let (l, c) = if last { ("└── ", "    ") } else { ("├── ", "│   ") };
+        tree(plan, d, &format!("{child_lead}{l}"), &format!("{child_lead}{c}"), seen, name, out);
+    }
+}
+
+/// Files changed between `since` and the working copy, workspace-relative.
+fn changed_files(root: &Path, since: &str) -> Result<Vec<String>> {
+    let jj = root.ancestors().any(|d| d.join(".jj").is_dir());
+    let mut lines: Vec<String> = if jj {
+        run_lines(root, "jj", &["diff", "--name-only", "--from", since, "--to", "@", "--ignore-working-copy"])
+            .or_else(|_| run_lines(root, "jj", &["diff", "--name-only", "--from", since, "--to", "@"]))?
+    } else {
+        let mut v = run_lines(root, "git", &["diff", "--name-only", "--relative", since])?;
+        v.extend(run_lines(root, "git", &["ls-files", "--others", "--exclude-standard"])?);
+        v
+    };
+    lines.retain(|l| !l.is_empty());
+    Ok(lines.into_iter().filter_map(|l| label::normalize(&l).ok()).collect())
+}
+
+fn run_lines(dir: &Path, prog: &str, args: &[&str]) -> Result<Vec<String>> {
+    let out = Command::new(prog).args(args).current_dir(dir).output().with_context(|| format!("running {prog}"))?;
+    if !out.status.success() {
+        bail!("{prog} {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
+}
+
+pub fn affected(ws: &Workspace, since: &str, names: &[String]) -> Result<Vec<Label>> {
+    let changed = changed_files(&ws.root, since)?;
+    affected_by(ws, &changed, names)
+}
+
+/// Tasks whose inputs include a changed file, plus everything depending on
+/// them. Tasks without declared inputs count every file in their package.
+/// A changed `giant.toml` affects all tasks in its package; the root one,
+/// whose env reaches every task, affects everything.
+pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Result<Vec<Label>> {
+    let pkgs: Vec<String> = ws.all_packages()?.iter().map(|p| p.rel.clone()).collect();
+    if changed.iter().any(|f| f == config::FILE_NAME) {
+        return Ok(filter_names(all_labels(ws)?, names));
+    }
+    let owner = |f: &str| pkgs.iter().filter(|p| label::is_under(f, p)).max_by_key(|p| p.len()).cloned();
+    let owners: Vec<Option<String>> = changed.iter().map(|f| owner(f)).collect();
+
+    let plan = Plan::build(ws, &requests(&all_labels(ws)?))?;
+    let mut hit = vec![false; plan.nodes.len()];
+    for (i, n) in plan.nodes.iter().enumerate() {
+        let toml = label::join(&n.label.pkg, config::FILE_NAME);
+        hit[i] = match &n.task.inputs {
+            Some(inputs) => {
+                let mut inc = Vec::new();
+                let mut exc = Vec::new();
+                for i in inputs.iter().filter(|i| !i.starts_with('$')) {
+                    match i.strip_prefix('!') {
+                        Some(e) => exc.push(files::to_workspace_pattern(e, &n.label.pkg)?),
+                        None => inc.push(files::to_workspace_pattern(i, &n.label.pkg)?),
+                    }
+                }
+                let globs = Globs::new(&inc, &exc)?;
+                changed.iter().any(|f| *f == toml || globs.is_match(f))
+            }
+            None => owners.iter().any(|o| o.as_deref() == Some(n.label.pkg.as_str())),
+        };
+    }
+    // Nodes are in dependency order, so one pass propagates to dependents.
+    for i in 0..plan.nodes.len() {
+        if !hit[i] && plan.nodes[i].deps.iter().any(|&d| hit[d]) {
+            hit[i] = true;
+        }
+    }
+    let labels: BTreeSet<Label> =
+        plan.nodes.iter().zip(&hit).filter(|(_, h)| **h).map(|(n, _)| n.label.clone()).collect();
+    Ok(filter_names(labels.into_iter().collect(), names))
+}
+
+fn filter_names(labels: Vec<Label>, names: &[String]) -> Vec<Label> {
+    labels.into_iter().filter(|l| names.is_empty() || names.contains(&l.name)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn ws(files: &[(&str, &str)]) -> (tempfile::TempDir, Workspace) {
+        let tmp = tempfile::tempdir().unwrap();
+        for (rel, text) in files {
+            let p = tmp.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        let ws = Workspace::discover(tmp.path()).unwrap();
+        (tmp, ws)
+    }
+
+    fn repo() -> (tempfile::TempDir, Workspace) {
+        ws(&[
+            ("giant.toml", "[workspace]\n[task]\nlint = 'x'\n"),
+            (
+                "libs/auth/giant.toml",
+                "[task.build]\nrun='b'\ninputs=['src/**']\noutputs=['out']\n[task.test]\nrun='t'\ndeps=[':build']\n",
+            ),
+            ("svc/api/giant.toml", "[task.build]\nrun='b'\ndeps=['//libs/auth']\n[task.test]\nrun='t'\n"),
+            ("svc/web/giant.toml", "[task]\ntest = 't'\n"),
+        ])
+    }
+
+    fn names(v: impl IntoIterator<Item = Label>) -> Vec<String> {
+        v.into_iter().map(|l| l.short()).collect()
+    }
+
+    #[test]
+    fn deps_and_rdeps() {
+        let (_t, ws) = repo();
+        assert_eq!(names(eval(&ws, "", "deps(//svc/api:build)").unwrap()), ["libs/auth:build", "svc/api:build"]);
+        assert_eq!(
+            names(eval(&ws, "", "rdeps(//libs/auth:build)").unwrap()),
+            ["libs/auth:build", "libs/auth:test", "svc/api:build"]
+        );
+        assert_eq!(names(eval(&ws, "", "//svc/api").unwrap()), ["svc/api:build", "svc/api:test"]);
+        assert!(eval(&ws, "", "nope(x)").is_err());
+    }
+
+    #[test]
+    fn affected_follows_inputs_and_ownership() {
+        let (_t, ws) = repo();
+        let a = |files: &[&str]| {
+            names(affected_by(&ws, &files.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]).unwrap())
+        };
+        assert_eq!(a(&["libs/auth/src/lib.rs"]), ["libs/auth:build", "libs/auth:test", "svc/api:build"]);
+        // Not an input of build, but test has no inputs and owns the package.
+        assert_eq!(a(&["libs/auth/README.md"]), ["libs/auth:test"]);
+        assert_eq!(a(&["svc/web/index.html"]), ["svc/web:test"]);
+        assert_eq!(a(&["README.md"]), ["lint"]);
+        assert_eq!(a(&["giant.toml"]).len(), 6);
+        assert_eq!(a(&["libs/auth/giant.toml"]), ["libs/auth:build", "libs/auth:test", "svc/api:build"]);
+    }
+
+    #[test]
+    fn graph_formats() {
+        let (_t, ws) = repo();
+        let t = graph(&ws, "", &["//svc/api:build".into()], "tree").unwrap();
+        assert_eq!(t, "svc/api:build\n└── libs/auth:build\n");
+        let d = graph(&ws, "", &["//svc/api:build".into()], "dot").unwrap();
+        assert!(d.contains("n1 -> n0;"), "{d}");
+        let m = graph(&ws, "", &["//svc/api:build".into()], "mermaid").unwrap();
+        assert!(m.contains("n1 --> n0"), "{m}");
+    }
+}

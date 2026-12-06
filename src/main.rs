@@ -1,0 +1,25 @@
+mod args;
+mod cache;
+mod cli;
+mod config;
+mod events;
+mod exec;
+mod files;
+mod init;
+mod job;
+mod label;
+mod plan;
+mod query;
+mod ui;
+mod workspace;
+
+fn main() {
+    match cli::main() {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            let style = ui::Style::detect();
+            eprintln!("{} {e:#}", style.red("error:"));
+            std::process::exit(2);
+        }
+    }
+}

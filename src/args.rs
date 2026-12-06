@@ -1,0 +1,186 @@
+//! Task arguments.
+//!
+//! `args = ["env", "region=eu", "*rest"]` declares a required parameter, one
+//! with a default, and a variadic tail (`+rest` requires at least one). Values
+//! are substituted into the command as `{{env}}` (shell-quoted) and are also
+//! passed as positional parameters, so `$1` and `$@` work in the script.
+
+use anyhow::{Result, bail};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Param {
+    Required(String),
+    Default(String, String),
+    /// Variadic; `bool` is "at least one".
+    Rest(String, bool),
+}
+
+impl Param {
+    pub fn name(&self) -> &str {
+        match self {
+            Param::Required(n) | Param::Default(n, _) | Param::Rest(n, _) => n,
+        }
+    }
+}
+
+fn is_name(s: &str) -> bool {
+    s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+pub fn parse_spec(spec: &[String]) -> Result<Vec<Param>> {
+    let mut out = Vec::with_capacity(spec.len());
+    for (i, s) in spec.iter().enumerate() {
+        let p = if let Some(n) = s.strip_prefix('*') {
+            Param::Rest(n.to_string(), false)
+        } else if let Some(n) = s.strip_prefix('+') {
+            Param::Rest(n.to_string(), true)
+        } else if let Some((n, d)) = s.split_once('=') {
+            Param::Default(n.to_string(), d.to_string())
+        } else {
+            Param::Required(s.clone())
+        };
+        let name = p.name();
+        if name.is_empty() || !is_name(name) {
+            bail!("bad argument name in `{s}`");
+        }
+        if matches!(p, Param::Rest(..)) && i + 1 != spec.len() {
+            bail!("variadic argument `{s}` must come last");
+        }
+        if matches!(p, Param::Required(_)) && out.iter().any(|q| matches!(q, Param::Default(..))) {
+            bail!("required argument `{s}` can't follow one with a default");
+        }
+        out.push(p);
+    }
+    Ok(out)
+}
+
+/// How many of `words` a task with these params takes from the command line.
+pub fn takes(params: &[Param], available: usize) -> usize {
+    match params.last() {
+        Some(Param::Rest(..)) => available,
+        _ => params.len().min(available),
+    }
+}
+
+/// Bind given values to parameters. Returns one entry per parameter.
+pub fn bind(params: &[Param], given: &[String]) -> Result<Vec<(String, Vec<String>)>> {
+    let mut out = Vec::with_capacity(params.len());
+    let mut it = given.iter();
+    for p in params {
+        match p {
+            Param::Required(n) => match it.next() {
+                Some(v) => out.push((n.clone(), vec![v.clone()])),
+                None => bail!("missing argument `{n}`\n  usage: {}", usage(params)),
+            },
+            Param::Default(n, d) => out.push((n.clone(), vec![it.next().unwrap_or(d).clone()])),
+            Param::Rest(n, at_least_one) => {
+                let rest: Vec<String> = it.by_ref().cloned().collect();
+                if *at_least_one && rest.is_empty() {
+                    bail!("missing argument `{n}`\n  usage: {}", usage(params));
+                }
+                out.push((n.clone(), rest));
+            }
+        }
+    }
+    if let Some(extra) = it.next() {
+        bail!("unexpected argument `{extra}`\n  usage: {}", usage(params));
+    }
+    Ok(out)
+}
+
+pub fn usage(params: &[Param]) -> String {
+    params
+        .iter()
+        .map(|p| match p {
+            Param::Required(n) => format!("<{n}>"),
+            Param::Default(n, d) => format!("[{n}={d}]"),
+            Param::Rest(n, false) => format!("[{n}...]"),
+            Param::Rest(n, true) => format!("<{n}>..."),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Replace `{{name}}` in `text`. Unknown names are an error, so typos surface.
+pub fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)]) -> Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            return Ok(out);
+        };
+        let name = after[..end].trim();
+        if let Some((_, vals)) = vars.iter().find(|(n, _)| n == name) {
+            out.push_str(&shell_words::join(vals));
+        } else if let Some((_, v)) = raw.iter().find(|(n, _)| *n == name) {
+            out.push_str(&shell_words::quote(v));
+        } else if is_name(name) {
+            bail!("unknown variable `{{{{{name}}}}}`");
+        } else {
+            // Not ours (Go/Helm templates and the like): leave it alone.
+            out.push_str(&rest[start..start + 2 + end + 2]);
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn parse_and_bind() {
+        let p = parse_spec(&s(&["env", "region=eu", "*rest"])).unwrap();
+        assert_eq!(takes(&p, 5), 5);
+        let b = bind(&p, &s(&["prod"])).unwrap();
+        assert_eq!(b[1], ("region".into(), s(&["eu"])));
+        assert!(b[2].1.is_empty());
+        let b = bind(&p, &s(&["prod", "us", "a", "b"])).unwrap();
+        assert_eq!(b[2].1, s(&["a", "b"]));
+        assert!(bind(&p, &[]).unwrap_err().to_string().contains("missing argument `env`"));
+    }
+
+    #[test]
+    fn fixed_params_take_at_most_their_count() {
+        let p = parse_spec(&s(&["a", "b=1"])).unwrap();
+        assert_eq!(takes(&p, 5), 2);
+        assert_eq!(takes(&p, 1), 1);
+        assert!(bind(&p, &s(&["x", "y", "z"])).is_err());
+    }
+
+    #[test]
+    fn one_or_more() {
+        let p = parse_spec(&s(&["+files"])).unwrap();
+        assert!(bind(&p, &[]).is_err());
+        assert_eq!(usage(&p), "<files>...");
+    }
+
+    #[test]
+    fn spec_errors() {
+        assert!(parse_spec(&s(&["*a", "b"])).is_err());
+        assert!(parse_spec(&s(&["a=1", "b"])).is_err());
+        assert!(parse_spec(&s(&["a b"])).is_err());
+    }
+
+    #[test]
+    fn substitution_quotes() {
+        let vars = vec![("msg".to_string(), s(&["hello world"])), ("files".to_string(), s(&["a", "b c"]))];
+        let raw = [("dir", "/x y".to_string())];
+        assert_eq!(
+            substitute("echo {{msg}} {{ files }} {{dir}}", &vars, &raw).unwrap(),
+            "echo 'hello world' a 'b c' '/x y'"
+        );
+        assert!(substitute("{{nope}}", &vars, &raw).is_err());
+        assert_eq!(substitute("tpl '{{ .Name }}'", &vars, &raw).unwrap(), "tpl '{{ .Name }}'");
+        assert_eq!(substitute("awk '{print}' {{", &vars, &raw).unwrap(), "awk '{print}' {{");
+    }
+}

@@ -1,0 +1,371 @@
+//! The parallel scheduler and task execution, including cache lookups.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+
+use crate::cache::{self, ActionResult, OutputFile, Store};
+use crate::events::{Bus, Event, Status};
+use crate::files::{self, Globs, Hasher};
+use crate::job::{Job, LastRun};
+use crate::plan::Plan;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub jobs: usize,
+    /// Keep starting independent tasks after a failure.
+    pub keep_going: bool,
+}
+
+/// Shared services a run needs.
+#[derive(Clone)]
+pub struct Ctx {
+    pub store: Arc<Store>,
+    pub hasher: Arc<Hasher>,
+    pub bus: Bus,
+    pub state_dir: PathBuf,
+    /// Ignore cache hits and run everything.
+    pub force: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Io {
+    /// Terminal attached directly: interactive, colors, no capture.
+    Inherit,
+    Pipe,
+}
+
+struct Outcome {
+    status: Status,
+    /// Output digest, for cacheable tasks.
+    digest: Option<String>,
+}
+
+struct Failure {
+    exit_code: Option<i32>,
+}
+
+enum State {
+    Pending,
+    Running,
+    Done { ok: bool, digest: Option<String> },
+}
+
+/// Run the plan. Returns the process exit code: 0, or the first failing
+/// task's exit code.
+pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
+    let started = Instant::now();
+    let bus = ctx.bus.clone();
+    let n = plan.nodes.len();
+    let single = jobs.iter().filter(|j| !j.steps.is_empty()).count() <= 1;
+    bus.emit(Event::BuildStarted { version: crate::events::SCHEMA_VERSION, tasks: n, jobs: opts.jobs });
+
+    let mut state: Vec<State> = (0..n).map(|_| State::Pending).collect();
+    let mut jobs: Vec<Option<Job>> = jobs.into_iter().map(Some).collect();
+    let (tx, rx) = mpsc::channel::<(usize, Result<Outcome, Failure>)>();
+    let mut running = 0usize;
+    let mut interactive_running = false;
+    let mut aborted = false;
+    let (mut ran, mut cached, mut failed) = (0, 0, 0);
+    let mut exit_code = 0;
+
+    loop {
+        if !aborted || opts.keep_going {
+            for i in 0..n {
+                if running >= opts.jobs.max(1) || interactive_running {
+                    break;
+                }
+                if !matches!(state[i], State::Pending) {
+                    continue;
+                }
+                let node = &plan.nodes[i];
+                if !node.deps.iter().chain(&node.after).all(|&d| matches!(state[d], State::Done { ok: true, .. })) {
+                    continue;
+                }
+                let job = jobs[i].take().expect("each job is started once");
+                if job.interactive && running > 0 {
+                    jobs[i] = Some(job);
+                    break;
+                }
+                let deps: BTreeMap<String, String> = node
+                    .deps
+                    .iter()
+                    .filter_map(|&d| match &state[d] {
+                        State::Done { digest: Some(dg), .. } => Some((plan.nodes[d].label.short(), dg.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                let io = if job.interactive || (single && job.cache.is_none()) { Io::Inherit } else { Io::Pipe };
+                interactive_running = job.interactive;
+                state[i] = State::Running;
+                running += 1;
+                let (tx, ctx) = (tx.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let r = execute(&ctx, &job, deps, io);
+                    let _ = tx.send((i, r));
+                });
+            }
+        }
+        if running == 0 {
+            break;
+        }
+        let (i, result) = rx.recv().expect("workers hold a sender");
+        running -= 1;
+        interactive_running = false;
+        match result {
+            Ok(o) => {
+                match o.status {
+                    Status::Cached | Status::Fresh => cached += 1,
+                    _ if plan.nodes[i].task.run.is_some() => ran += 1,
+                    _ => {}
+                }
+                state[i] = State::Done { ok: true, digest: o.digest };
+            }
+            Err(f) => {
+                failed += 1;
+                if exit_code == 0 {
+                    exit_code = f.exit_code.filter(|c| *c != 0).unwrap_or(1);
+                }
+                aborted = true;
+                state[i] = State::Done { ok: false, digest: None };
+            }
+        }
+    }
+
+    let mut skipped = 0;
+    for (i, s) in state.iter().enumerate() {
+        if matches!(s, State::Pending) {
+            skipped += 1;
+            bus.emit(Event::TaskFinished {
+                task: plan.nodes[i].label.to_string(),
+                status: Status::Skipped,
+                exit_code: None,
+                duration_ms: 0,
+                error: None,
+            });
+        }
+    }
+    let ok = failed == 0 && skipped == 0;
+    bus.emit(Event::BuildFinished {
+        ok,
+        duration_ms: started.elapsed().as_millis() as u64,
+        ran,
+        cached,
+        failed,
+        skipped,
+    });
+    if let Err(e) = ctx.hasher.save() {
+        eprintln!("giant: warning: saving stat cache: {e:#}");
+    }
+    if ok { 0 } else { exit_code.max(1) }
+}
+
+fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Result<Outcome, Failure> {
+    let task = job.label.to_string();
+    let start = Instant::now();
+    if job.steps.is_empty() {
+        // A pure grouping task: nothing to run, nothing to report.
+        return Ok(Outcome { status: Status::Ok, digest: None });
+    }
+    ctx.bus.emit(Event::TaskStarted { task: task.clone(), cacheable: job.cache.is_some() });
+    let result = if job.cache.is_some() {
+        execute_cached(ctx, job, deps, io)
+    } else {
+        run_steps(ctx, job, io, None).map(|()| (Status::Ok, None))
+    };
+    let duration_ms = start.elapsed().as_millis() as u64;
+    match result {
+        Ok((status, digest)) => {
+            ctx.bus.emit(Event::TaskFinished { task, status, exit_code: Some(0), duration_ms, error: None });
+            Ok(Outcome { status, digest })
+        }
+        Err(e) => {
+            let (exit_code, error) = match e.downcast_ref::<StepFailed>() {
+                Some(sf) => (sf.0, None),
+                None => (None, Some(format!("{e:#}"))),
+            };
+            ctx.bus.emit(Event::TaskFinished { task, status: Status::Failed, exit_code, duration_ms, error });
+            Err(Failure { exit_code })
+        }
+    }
+}
+
+/// Tag for "the command exited non-zero", as opposed to an internal error.
+#[derive(Debug)]
+struct StepFailed(Option<i32>);
+impl std::fmt::Display for StepFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(c) => write!(f, "exited with code {c}"),
+            None => write!(f, "killed by a signal"),
+        }
+    }
+}
+impl std::error::Error for StepFailed {}
+
+fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Result<(Status, Option<String>)> {
+    let task = job.label.to_string();
+    let spec = job.cache.as_ref().expect("checked by caller");
+    let parts = job.key_parts(&ctx.hasher, deps)?;
+    let key = parts.key();
+    let last = LastRun::load(&ctx.state_dir, &job.label);
+
+    if !ctx.force {
+        let mut hit = ctx.store.get_action(&key).map(|r| (r, false));
+        let read = last.as_ref().and_then(|l| l.read.clone());
+        if hit.is_none()
+            && let Some(read) = &read
+        {
+            hit = ctx.store.get_action(&parts.narrowed(read).key()).map(|r| (r, true));
+        }
+        if let Some((result, narrowed)) = hit {
+            let restored = restore(ctx, job, &result)?;
+            ctx.bus.emit(Event::CacheHit { task: task.clone(), key: key.clone(), restored, narrowed });
+            let digest = result.output_digest();
+            LastRun { label: task, key, output_digest: digest.clone(), parts, read, log: result.log.clone() }
+                .save(&ctx.state_dir, &job.label)?;
+            let fresh = restored == 0 && last.is_some_and(|l| l.output_digest == digest);
+            return Ok((if fresh { Status::Fresh } else { Status::Cached }, Some(digest)));
+        }
+    }
+
+    let reasons = match (&last, ctx.force) {
+        (_, true) => vec!["forced".to_string()],
+        (None, false) => vec!["no previous run".to_string()],
+        (Some(l), false) => {
+            let d = parts.diff(&l.parts);
+            if d.is_empty() { vec!["not in cache".to_string()] } else { d }
+        }
+    };
+    ctx.bus.emit(Event::CacheMiss { task: task.clone(), key: key.clone(), reasons });
+
+    let start = Instant::now();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    run_steps(ctx, job, io, Some(&log))?;
+    let duration_ms = start.elapsed().as_millis() as u64;
+
+    let outputs = collect_outputs(&ctx.store, &job.root, &spec.outputs)?;
+    let log_bytes = std::mem::take(&mut *log.lock().unwrap());
+    let log_hash = if log_bytes.is_empty() { None } else { Some(ctx.store.put_bytes(&log_bytes)?) };
+    let result = ActionResult { outputs, log: log_hash.clone(), duration_ms };
+    ctx.store.put_action(&key, &result)?;
+
+    let read = match &spec.depfile {
+        Some(df) => {
+            let read = read_depfile(&job.root, &job.cwd, df, &parts.files)?;
+            ctx.store.put_action(&parts.narrowed(&read).key(), &result)?;
+            Some(read)
+        }
+        None => None,
+    };
+    let digest = result.output_digest();
+    LastRun { label: task, key, output_digest: digest.clone(), parts, read, log: log_hash }
+        .save(&ctx.state_dir, &job.label)?;
+    Ok((Status::Ok, Some(digest)))
+}
+
+/// Files the dep file lists, limited to declared inputs: a dep file may narrow
+/// the inputs, never extend them.
+fn read_depfile(root: &Path, cwd: &str, depfile: &str, inputs: &BTreeMap<String, String>) -> Result<BTreeSet<String>> {
+    let path = root.join(depfile);
+    let text = std::fs::read_to_string(&path).with_context(|| format!("reading dep file {}", path.display()))?;
+    let mut read = BTreeSet::new();
+    for dep in files::parse_depfile(&text)? {
+        let p = Path::new(&dep);
+        let rel = if p.is_absolute() {
+            match p.strip_prefix(root) {
+                Ok(r) => crate::workspace::path_to_rel(r),
+                Err(_) => continue,
+            }
+        } else {
+            match crate::label::normalize(&crate::label::join(cwd, &dep)) {
+                Ok(r) => r,
+                Err(_) => continue,
+            }
+        };
+        if inputs.contains_key(&rel) {
+            read.insert(rel);
+        }
+    }
+    Ok(read)
+}
+
+fn restore(ctx: &Ctx, job: &Job, result: &ActionResult) -> Result<usize> {
+    let mut restored = 0;
+    for o in &result.outputs {
+        let dest = job.root.join(&o.path);
+        let matches = std::fs::metadata(&dest).is_ok_and(|m| cache::is_executable(&m) == o.executable)
+            && ctx.hasher.hash(&o.path).is_ok_and(|h| h == o.hash);
+        if !matches {
+            ctx.store.restore(&o.hash, &dest, o.executable)?;
+            restored += 1;
+        }
+    }
+    Ok(restored)
+}
+
+pub fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Vec<OutputFile>> {
+    for p in patterns {
+        if !files::has_glob(p) && !root.join(p).exists() {
+            bail!("declared output `{p}` was not produced");
+        }
+    }
+    let globs = Globs::new(patterns, &[])?;
+    globs
+        .walk(root, false)?
+        .into_iter()
+        .map(|path| {
+            let abs = root.join(&path);
+            let executable = std::fs::metadata(&abs).is_ok_and(|m| cache::is_executable(&m));
+            let (hash, size) = store.put_file(&abs)?;
+            Ok(OutputFile { path, hash, size, executable })
+        })
+        .collect()
+}
+
+fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Arc<Mutex<Vec<u8>>>>) -> Result<()> {
+    let task = job.label.to_string();
+    let cwd = job.root.join(&job.cwd);
+    let (prog, shell_args) = job.shell.split_first().context("empty shell")?;
+    for step in &job.steps {
+        ctx.bus.emit(Event::Command { task: task.clone(), command: step.clone() });
+        let mut cmd = Command::new(prog);
+        cmd.args(shell_args).arg(step).arg(&job.label.name).args(&job.args).current_dir(&cwd).envs(&job.env);
+        let status = match io {
+            Io::Inherit => cmd.status().with_context(|| format!("starting `{prog}`"))?,
+            Io::Pipe => {
+                cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                let mut child = cmd.spawn().with_context(|| format!("starting `{prog}`"))?;
+                let out = child.stdout.take().expect("piped");
+                let err = child.stderr.take().expect("piped");
+                std::thread::scope(|s| {
+                    s.spawn(|| pump(out, false, &task, &ctx.bus, log));
+                    s.spawn(|| pump(err, true, &task, &ctx.bus, log));
+                });
+                child.wait()?
+            }
+        };
+        if !status.success() {
+            return Err(StepFailed(status.code()).into());
+        }
+    }
+    Ok(())
+}
+
+fn pump(r: impl Read, stderr: bool, task: &str, bus: &Bus, log: Option<&Arc<Mutex<Vec<u8>>>>) {
+    let mut reader = BufReader::new(r);
+    let mut buf = Vec::new();
+    while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+        if let Some(log) = log {
+            log.lock().unwrap().extend_from_slice(&buf);
+        }
+        let line = String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r']).to_string();
+        bus.emit(Event::Output { task: task.to_string(), line, stderr });
+        buf.clear();
+    }
+}

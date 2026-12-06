@@ -1,0 +1,225 @@
+//! The `giant.toml` schema.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+pub const FILE_NAME: &str = "giant.toml";
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Present only in the workspace root.
+    pub workspace: Option<WorkspaceConfig>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// A `.env`-style file loaded into the environment of this package's tasks.
+    pub dotenv: Option<String>,
+    #[serde(default)]
+    pub task: BTreeMap<String, TaskEntry>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceConfig {
+    pub shell: Option<Vec<String>>,
+    pub jobs: Option<usize>,
+    #[serde(default)]
+    pub cache: CacheConfig,
+    #[serde(default)]
+    pub events: EventsConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheConfig {
+    /// Local cache directory. Defaults to `$XDG_CACHE_HOME/giant`.
+    pub dir: Option<String>,
+    /// HTTP cache base URL (`GET`/`PUT` of `ac/<key>` and `cas/<hash>`).
+    pub remote: Option<String>,
+    /// Upload to the remote cache. Defaults to true; set false for read-only.
+    pub upload: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventsConfig {
+    #[serde(default)]
+    pub sinks: Vec<String>,
+}
+
+/// `[task]` entries are either a bare command string or a full table.
+#[derive(Debug)]
+pub enum TaskEntry {
+    Short(String),
+    Full(Box<TaskConfig>),
+}
+
+impl<'de> Deserialize<'de> for TaskEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // Going through a Value keeps the field-level error messages that an
+        // untagged enum would swallow.
+        match toml::Value::deserialize(d)? {
+            toml::Value::String(s) => Ok(TaskEntry::Short(s)),
+            v @ toml::Value::Table(_) => {
+                TaskConfig::deserialize(v).map(|c| TaskEntry::Full(Box::new(c))).map_err(serde::de::Error::custom)
+            }
+            other => Err(serde::de::Error::custom(format!(
+                "a task is a command string or a table, found {}",
+                other.type_str()
+            ))),
+        }
+    }
+}
+
+/// Unknown keys land in `attrs`; they are an error unless the task uses a rule.
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct TaskConfig {
+    #[serde(alias = "desc")]
+    pub description: Option<String>,
+    pub run: Option<Run>,
+    #[serde(default)]
+    pub deps: Vec<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub dir: Option<String>,
+    pub shell: Option<Vec<String>>,
+    /// Globs (relative to the package; `//` for workspace-relative), `!glob` to
+    /// exclude, `$NAME` for environment variables.
+    pub inputs: Option<Vec<String>>,
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    /// Make-style dep file the command writes, listing the files it read.
+    pub depfile: Option<String>,
+    /// Run with the terminal attached and nothing else running alongside.
+    #[serde(default)]
+    pub interactive: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// Rule-backed task: the rule fills in run/inputs/outputs.
+    pub rule: Option<String>,
+    /// Free-form attributes passed to the rule.
+    #[serde(flatten)]
+    pub attrs: BTreeMap<String, toml::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Run {
+    Script(String),
+    Steps(Vec<String>),
+}
+
+impl Run {
+    pub fn steps(&self) -> Vec<String> {
+        match self {
+            Run::Script(s) => vec![s.clone()],
+            Run::Steps(v) => v.clone(),
+        }
+    }
+}
+
+impl TaskEntry {
+    pub fn into_config(self) -> TaskConfig {
+        match self {
+            TaskEntry::Short(run) => TaskConfig { run: Some(Run::Script(run)), ..Default::default() },
+            TaskEntry::Full(c) => *c,
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Config> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::parse(&text).with_context(|| format!("in {}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Config> {
+        let cfg: Config = toml::from_str(text).map_err(|e| anyhow::anyhow!("{}", e.to_string().trim_end()))?;
+        for (name, entry) in &cfg.task {
+            if name.contains([':', '/']) || name.contains(char::is_whitespace) {
+                bail!("invalid task name `{name}`: no `:`, `/` or spaces");
+            }
+            if let TaskEntry::Full(t) = entry {
+                if t.rule.is_none() && !t.attrs.is_empty() {
+                    let keys: Vec<_> = t.attrs.keys().map(String::as_str).collect();
+                    bail!("task `{name}`: unknown field(s) {}", keys.join(", "));
+                }
+                if t.run.is_none() && t.rule.is_none() && t.deps.is_empty() {
+                    bail!("task `{name}` needs `run`, `rule` or `deps`");
+                }
+                if !t.outputs.is_empty() && t.inputs.is_none() && t.rule.is_none() {
+                    bail!("task `{name}` has outputs but no inputs; add `inputs` so it can be cached");
+                }
+            }
+        }
+        Ok(cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_and_full_tasks() {
+        let cfg = Config::parse(
+            r#"
+            [task]
+            fmt = "cargo fmt"
+
+            [task.build]
+            run = ["cargo build", "echo done"]
+            deps = [":fmt"]
+            inputs = ["src/**"]
+            outputs = ["target/x"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.task.len(), 2);
+        let mut tasks = cfg.task.into_iter();
+        let (_, build) = tasks.next().unwrap();
+        let build = build.into_config();
+        assert_eq!(build.run.unwrap().steps().len(), 2);
+        assert_eq!(build.deps, vec![":fmt"]);
+        let (_, fmt) = tasks.next().unwrap();
+        assert_eq!(fmt.into_config().run.unwrap().steps(), vec!["cargo fmt"]);
+    }
+
+    #[test]
+    fn unknown_field_without_rule_is_error() {
+        let err = Config::parse("[task.a]\nrun = 'x'\nimputs = []\n").unwrap_err();
+        assert!(format!("{err:#}").contains("imputs"), "{err:#}");
+    }
+
+    #[test]
+    fn rule_attrs_are_kept() {
+        let cfg = Config::parse("[task.a]\nrule = 'rust_binary'\ncrate = 'api'\n").unwrap();
+        let t = cfg.task.into_values().next().unwrap().into_config();
+        assert_eq!(t.attrs["crate"].as_str(), Some("api"));
+    }
+
+    #[test]
+    fn task_needs_something_to_do() {
+        assert!(Config::parse("[task.a]\ndescription = 'x'\n").is_err());
+    }
+
+    #[test]
+    fn outputs_need_inputs() {
+        assert!(Config::parse("[task.a]\nrun = 'x'\noutputs = ['o']\n").is_err());
+    }
+
+    #[test]
+    fn workspace_section() {
+        let cfg = Config::parse("[workspace]\njobs = 3\n[workspace.cache]\nremote = 'http://x'\n").unwrap();
+        let ws = cfg.workspace.unwrap();
+        assert_eq!(ws.jobs, Some(3));
+        assert_eq!(ws.cache.remote.as_deref(), Some("http://x"));
+    }
+}

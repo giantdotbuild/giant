@@ -1,0 +1,5 @@
+/target
+/.giant
+.devenv*
+devenv.local.nix
+/local
