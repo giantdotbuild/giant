@@ -52,10 +52,65 @@ fn guesses(dir: &Path) -> Vec<Guess> {
     if has("pyproject.toml") {
         return vec![g("test", "Run the tests", "pytest")];
     }
-    if has("Makefile") {
-        return vec![g("build", "Build with make", "make"), g("test", "Run make test", "make test")];
-    }
     Vec::new()
+}
+
+/// An existing justfile or Makefile to wrap: (file, tool, recipe names).
+fn wrapped(dir: &Path) -> Option<(&'static str, &'static str, Vec<String>)> {
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
+    let just = ["justfile", "Justfile", ".justfile"]
+        .iter()
+        .find_map(|f| read(f))
+        .map(|t| ("justfile", "just", just_recipes(&t)));
+    let make = || read("Makefile").map(|t| ("Makefile", "make", make_targets(&t)));
+    just.or_else(make).filter(|(_, _, names)| !names.is_empty())
+}
+
+/// Recipe names from a justfile: unindented `name args...:` lines, skipping
+/// settings, aliases, assignments and private recipes (`_name` or `[private]`).
+fn just_recipes(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut private = false;
+    for l in text.lines() {
+        if let Some(attr) = l.strip_prefix('[') {
+            private |= attr.contains("private");
+            continue;
+        }
+        let is_private = std::mem::take(&mut private);
+        if l.starts_with([' ', '\t', '#'])
+            || ["set ", "alias ", "export ", "import ", "mod "].iter().any(|p| l.starts_with(p))
+        {
+            continue;
+        }
+        let Some((head, rest)) = l.split_once(':') else { continue };
+        if rest.starts_with('=') {
+            continue;
+        }
+        let name = head.split_whitespace().next().unwrap_or_default().trim_start_matches('@');
+        let valid = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+        if valid && !name.starts_with('_') && !is_private {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Target names from a Makefile: unindented `name:` rules that aren't
+/// special (`.PHONY`), pattern (`%`) or variable assignments.
+fn make_targets(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for l in text.lines().filter(|l| !l.starts_with(['\t', ' ', '#', '.'])) {
+        let Some((head, rest)) = l.split_once(':') else { continue };
+        if rest.starts_with('=') || head.contains(['=', '%', '$']) {
+            continue;
+        }
+        for name in head.split_whitespace() {
+            if !out.iter().any(|o| o == name) && !name.contains('/') {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Is there a giant.toml above `dir`, within the same repository?
@@ -78,6 +133,14 @@ pub fn render(dir: &Path) -> String {
     let mut s = String::new();
     if !inside_workspace(dir) {
         s.push_str("[workspace]\n\n");
+    }
+    if let Some((file, tool, names)) = wrapped(dir) {
+        let _ = writeln!(s, "# From the {file}: `giant <name> [args]` runs `{tool} <name> [args]`.");
+        s.push_str("# Move commands in here over time to get caching and parallel deps.\n[task]\n");
+        for n in names {
+            let _ = writeln!(s, "{n} = \"{tool} {n}\"");
+        }
+        return s;
     }
     let tasks = guesses(dir);
     if tasks.is_empty() {
@@ -144,5 +207,24 @@ mod tests {
         let sub = tmp.path().join("sub");
         std::fs::create_dir(&sub).unwrap();
         assert!(!render(&sub).contains("[workspace]"));
+    }
+
+    #[test]
+    fn wraps_justfile() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("Cargo.toml"), "").unwrap();
+        let just = "set shell := [\"bash\", \"-c\"]\nversion := \"1\"\nalias b := build\n\n# Build it\nbuild:\n    cargo build\n\ndeploy env region=\"eu\": build\n    ./deploy {{env}}\n\n_private:\n    true\n\n@quiet:\n    echo hi\n[private]\nhelper:\n    true\n";
+        std::fs::write(tmp.path().join("justfile"), just).unwrap();
+        let text = render(tmp.path());
+        let cfg = Config::parse(&text).unwrap();
+        let names: Vec<_> = cfg.task.keys().cloned().collect();
+        assert_eq!(names, ["build", "deploy", "quiet"]);
+        assert!(text.contains("deploy = \"just deploy\""), "{text}");
+    }
+
+    #[test]
+    fn make_target_names() {
+        let mk = ".PHONY: all test\nCC = gcc\nall: build test\nbuild: main.o\n\t$(CC) -o app main.o\n%.o: %.c\n\t$(CC) -c $<\ntest:\n\t./app --test\nout/x: y\nFOO := bar\n";
+        assert_eq!(make_targets(mk), ["all", "build", "test"]);
     }
 }

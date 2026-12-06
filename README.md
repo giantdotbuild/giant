@@ -32,7 +32,7 @@ cargo install --path .
 Then, in any project:
 
 ```bash
-giant init      # writes a giant.toml with tasks guessed from Cargo.toml, go.mod, package.json...
+giant init      # tasks guessed from Cargo.toml, go.mod, package.json, or wrapping a justfile/Makefile
 giant           # list tasks
 giant test      # run one
 ```
