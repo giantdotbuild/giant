@@ -116,6 +116,15 @@ enum CacheCmd {
     Stats,
     /// Delete the local cache
     Clean,
+    /// Evict old and least recently used entries
+    Gc {
+        /// Shrink the cache to this size, e.g. `10G`, `500M`
+        #[arg(long, value_parser = parse_size)]
+        max_size: Option<u64>,
+        /// Evict entries unused for this long, e.g. `30d`, `12h`
+        #[arg(long, value_parser = parse_age, default_value = "30d")]
+        max_age: std::time::Duration,
+    },
     /// Print the cache directory
     Dir,
     /// Serve the local cache over HTTP, for use as a shared remote cache
@@ -527,8 +536,42 @@ fn cache_cmd(ws: &Workspace, cmd: &CacheCmd) -> Result<i32> {
             let _ = std::fs::remove_dir_all(ws.state_dir().join("runs"));
             println!("freed {:.1} MiB", mib(freed));
         }
+        CacheCmd::Gc { max_size, max_age } => {
+            let s = store.gc(*max_size, Some(*max_age))?;
+            println!("removed {} actions and {} blobs, freed {:.1} MiB", s.actions, s.blobs, mib(s.freed));
+        }
     }
     Ok(0)
+}
+
+fn parse_size(s: &str) -> Result<u64, String> {
+    let s = s.trim();
+    let (num, unit) = s.split_at(s.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.len()));
+    let n: f64 = num.parse().map_err(|_| format!("bad size `{s}`"))?;
+    let mult = match unit.to_ascii_uppercase().trim_end_matches('B').trim_end_matches('I') {
+        "" => 1u64,
+        "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        "T" => 1 << 40,
+        _ => return Err(format!("bad size unit in `{s}` (use K, M, G or T)")),
+    };
+    Ok((n * mult as f64) as u64)
+}
+
+fn parse_age(s: &str) -> Result<std::time::Duration, String> {
+    let s = s.trim();
+    let (num, unit) = s.split_at(s.len().saturating_sub(1));
+    let n: u64 = num.parse().map_err(|_| format!("bad duration `{s}` (e.g. 30d, 12h)"))?;
+    let secs = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        "w" => 7 * 86400,
+        _ => return Err(format!("bad duration unit in `{s}` (use s, m, h, d or w)")),
+    };
+    Ok(std::time::Duration::from_secs(n * secs))
 }
 
 fn mib(bytes: u64) -> f64 {
@@ -549,6 +592,16 @@ mod tests {
         assert_eq!(first_word(&argv("giant --events - -C x build")), Some(5));
         assert_eq!(first_word(&argv("giant -f")), None);
         assert_eq!(first_word(&argv("giant -- build")), None);
+    }
+
+    #[test]
+    fn sizes_and_ages() {
+        assert_eq!(parse_size("10G"), Ok(10 << 30));
+        assert_eq!(parse_size("1.5MiB"), Ok(3 << 19));
+        assert_eq!(parse_size("512"), Ok(512));
+        assert!(parse_size("5X").is_err());
+        assert_eq!(parse_age("2d"), Ok(std::time::Duration::from_secs(2 * 86400)));
+        assert!(parse_age("2y").is_err());
     }
 
     #[test]

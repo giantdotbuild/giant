@@ -7,10 +7,12 @@
 //! The same layout is used for the optional HTTP remote, so any static file
 //! server with PUT support (or an S3 bucket behind a proxy) works.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -119,6 +121,8 @@ impl Store {
     pub fn get_action(&self, key: &str) -> Option<ActionResult> {
         let path = self.action_path(key);
         if let Some(r) = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            // The mtime records the last use, for `gc`.
+            let _ = fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
             return Some(r);
         }
         let remote = self.remote.as_ref()?;
@@ -215,27 +219,106 @@ impl Store {
     }
 
     pub fn stats(&self) -> (usize, usize, u64) {
-        let count = |p: PathBuf| {
-            ignore::WalkBuilder::new(p)
-                .standard_filters(false)
-                .build()
-                .flatten()
-                .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-                .count()
-        };
-        (count(self.dir.join("ac")), count(self.dir.join("cas")), dir_size(&self.dir))
+        (files_under(&self.dir.join("ac")).len(), files_under(&self.dir.join("cas")).len(), dir_size(&self.dir))
+    }
+
+    /// Evict action entries unused for longer than `max_age`, then the least
+    /// recently used ones until the cache fits in `max_bytes`, then every blob
+    /// no remaining entry refers to. Blobs written in the last hour are kept so
+    /// a build running alongside doesn't lose what it just stored.
+    pub fn gc(&self, max_bytes: Option<u64>, max_age: Option<Duration>) -> Result<GcStats> {
+        let now = SystemTime::now();
+        let age = |t: SystemTime| now.duration_since(t).unwrap_or_default();
+
+        struct Entry {
+            used: SystemTime,
+            path: PathBuf,
+            size: u64,
+            blobs: Vec<String>,
+        }
+        let mut entries: Vec<Entry> = files_under(&self.dir.join("ac"))
+            .into_iter()
+            .filter_map(|path| {
+                let meta = fs::metadata(&path).ok()?;
+                let blobs = fs::read(&path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<ActionResult>(&b).ok())
+                    .map(|r| r.blobs().cloned().collect())
+                    .unwrap_or_default();
+                Some(Entry { used: meta.modified().ok()?, path, size: meta.len(), blobs })
+            })
+            .collect();
+        entries.sort_by_key(|e| e.used);
+
+        let mut blob_sizes: HashMap<String, u64> = HashMap::new();
+        let mut recent: HashSet<String> = HashSet::new();
+        for path in files_under(&self.dir.join("cas")) {
+            let (Some(name), Ok(meta)) = (path.file_name().and_then(|n| n.to_str()), fs::metadata(&path)) else {
+                continue;
+            };
+            let name = name.to_string();
+            if meta.modified().is_ok_and(|m| age(m) < Duration::from_secs(3600)) {
+                recent.insert(name.clone());
+            }
+            blob_sizes.insert(name, meta.len());
+        }
+        let mut refs: HashMap<&str, usize> = HashMap::new();
+        for b in entries.iter().flat_map(|e| &e.blobs) {
+            *refs.entry(b).or_default() += 1;
+        }
+        let mut total: u64 =
+            entries.iter().map(|e| e.size).sum::<u64>() + refs.keys().filter_map(|b| blob_sizes.get(*b)).sum::<u64>();
+
+        let mut stats = GcStats::default();
+        for e in &entries {
+            let expired = max_age.is_some_and(|max| age(e.used) > max);
+            let over = max_bytes.is_some_and(|max| total > max);
+            if !expired && !over {
+                break;
+            }
+            fs::remove_file(&e.path)?;
+            stats.actions += 1;
+            stats.freed += e.size;
+            total -= e.size;
+            for b in &e.blobs {
+                let n = refs.get_mut(b.as_str()).expect("counted above");
+                *n -= 1;
+                if *n == 0 {
+                    refs.remove(b.as_str());
+                    total -= blob_sizes.get(b).copied().unwrap_or(0);
+                }
+            }
+        }
+        for (name, size) in &blob_sizes {
+            if !refs.contains_key(name.as_str()) && !recent.contains(name) {
+                fs::remove_file(self.blob_path(name))?;
+                stats.blobs += 1;
+                stats.freed += size;
+            }
+        }
+        Ok(stats)
     }
 }
 
-fn dir_size(p: &Path) -> u64 {
+#[derive(Debug, Default, PartialEq)]
+pub struct GcStats {
+    pub actions: usize,
+    pub blobs: usize,
+    pub freed: u64,
+}
+
+fn files_under(p: &Path) -> Vec<PathBuf> {
     ignore::WalkBuilder::new(p)
         .standard_filters(false)
         .build()
         .flatten()
-        .filter_map(|e| e.metadata().ok())
-        .filter(|m| m.is_file())
-        .map(|m| m.len())
-        .sum()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(ignore::DirEntry::into_path)
+        .collect()
+}
+
+fn dir_size(p: &Path) -> u64 {
+    files_under(p).iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum()
 }
 
 #[cfg(unix)]
@@ -320,6 +403,48 @@ mod tests {
         store.restore(&hash, &dest, true).unwrap();
         assert_eq!(fs::read_to_string(&dest).unwrap(), "hello");
         assert!(is_executable(&fs::metadata(&dest).unwrap()));
+    }
+
+    #[test]
+    fn gc_evicts_least_recently_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path().join("cache"), None, true);
+        let entry = |key: &str, content: &[u8], age_secs: u64| {
+            let hash = store.put_bytes(content).unwrap();
+            let r = ActionResult {
+                outputs: vec![OutputFile {
+                    path: key.into(),
+                    hash: hash.clone(),
+                    size: content.len() as u64,
+                    executable: false,
+                }],
+                log: None,
+                duration_ms: 0,
+            };
+            store.put_action(key, &r).unwrap();
+            let old = SystemTime::now() - Duration::from_secs(age_secs);
+            fs::File::options().write(true).open(store.action_path(key)).unwrap().set_modified(old).unwrap();
+            hash
+        };
+        let old = entry("k1", &[1; 1000], 100 * 86400);
+        let shared = entry("k2", &[2; 1000], 50);
+        entry("k3", &[2; 1000], 10);
+        let orphan = store.put_bytes(b"orphan").unwrap();
+        // Make the orphan look old enough to collect.
+        let past = SystemTime::now() - Duration::from_secs(7200);
+        fs::File::options().write(true).open(store.blob_path(&orphan)).unwrap().set_modified(past).unwrap();
+        fs::File::options().write(true).open(store.blob_path(&old)).unwrap().set_modified(past).unwrap();
+
+        let stats = store.gc(None, Some(Duration::from_secs(30 * 86400))).unwrap();
+        assert_eq!((stats.actions, stats.blobs), (1, 2));
+        assert!(store.get_action("k1").is_none());
+        assert!(!store.blob_path(&old).exists());
+
+        // Size limit: drop the older of the two entries sharing a blob; the blob stays.
+        store.gc(Some(1200), None).unwrap();
+        assert!(store.get_action("k2").is_none());
+        assert!(store.get_action("k3").is_some());
+        assert!(store.blob_path(&shared).exists());
     }
 
     #[test]
