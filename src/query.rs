@@ -140,8 +140,7 @@ fn tree(
 fn changed_files(root: &Path, since: &str) -> Result<Vec<String>> {
     let jj = root.ancestors().any(|d| d.join(".jj").is_dir());
     let mut lines: Vec<String> = if jj {
-        run_lines(root, "jj", &["diff", "--name-only", "--from", since, "--to", "@", "--ignore-working-copy"])
-            .or_else(|_| run_lines(root, "jj", &["diff", "--name-only", "--from", since, "--to", "@"]))?
+        run_lines(root, "jj", &["diff", "--name-only", "--from", since, "--to", "@"])?
     } else {
         let mut v = run_lines(root, "git", &["diff", "--name-only", "--relative", since])?;
         v.extend(run_lines(root, "git", &["ls-files", "--others", "--exclude-standard"])?);
