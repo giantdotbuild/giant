@@ -475,3 +475,16 @@ fn tasks_shadow_builtin_commands() {
     let r = p.run(&["--builtin", "log", "build"]);
     assert!(r.all().contains("no recorded run"), "{}", r.all());
 }
+
+#[test]
+fn completion_candidates() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.build]\nrun = 'x'\ndescription = 'Build it'\n[task._hidden]\nrun = 'y'\n",
+    )]);
+    let out = p.run(&["__complete"]).ok().stdout;
+    assert!(out.contains("build\tBuild it\n"), "{out}");
+    assert!(out.contains("\nwatch\t"), "{out}");
+    assert!(!out.contains("_hidden") && !out.contains("__complete"), "{out}");
+    assert!(p.run(&["completions", "zsh"]).ok().stdout.contains("compdef _giant giant"));
+}

@@ -104,6 +104,14 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         tasks: Vec<String>,
     },
+    /// Print a shell completion script, e.g. `giant completions zsh`
+    Completions {
+        #[arg(value_parser = ["bash", "zsh", "fish", "nu"])]
+        shell: String,
+    },
+    /// Completion candidates, one `name\tdescription` per line
+    #[command(name = "__complete", hide = true)]
+    Complete,
     /// Create a giant.toml, with tasks guessed from the project
     Init,
     #[command(external_subcommand)]
@@ -215,6 +223,14 @@ pub fn main() -> Result<i32> {
     crate::signals::install();
     match &cli.cmd {
         Some(Cmd::Init) => return crate::init::run(&cwd),
+        Some(Cmd::Completions { shell }) => {
+            print!("{}", crate::complete::script(shell)?);
+            return Ok(0);
+        }
+        Some(Cmd::Complete) => {
+            complete(&cwd);
+            return Ok(0);
+        }
         Some(Cmd::Cache { cmd: CacheCmd::Serve { addr, dir, token } }) => {
             let dir = dir.clone().unwrap_or_else(crate::cache::Store::default_dir);
             crate::serve::serve(addr, dir, token.clone())?;
@@ -258,7 +274,7 @@ pub fn main() -> Result<i32> {
             }
         }
         Some(Cmd::Cache { cmd }) => cache_cmd(&ws, cmd),
-        Some(Cmd::Init | Cmd::Watch { .. }) => unreachable!("handled above"),
+        Some(Cmd::Init | Cmd::Watch { .. } | Cmd::Completions { .. } | Cmd::Complete) => unreachable!("handled above"),
     }
 }
 
@@ -355,6 +371,30 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, jobs: Vec<Job>) -> Resul
     let code = exec::run(plan, jobs, ctx, &opts);
     bus.finish();
     Ok(code)
+}
+
+/// Tasks visible from `cwd` (this package, then the root), then built-in
+/// commands. Errors are swallowed: a broken config just completes less.
+fn complete(cwd: &Path) {
+    fn first_line(s: &str) -> &str {
+        s.lines().next().unwrap_or_default()
+    }
+    let mut seen = std::collections::HashSet::new();
+    if let Ok(ws) = Workspace::discover(cwd) {
+        let ctx = ws.context_package(cwd).unwrap_or_default();
+        let pkgs = [ws.package(&ctx).ok().flatten(), (!ctx.is_empty()).then(|| ws.root_package())];
+        for pkg in pkgs.into_iter().flatten() {
+            let fresh =
+                pkg.tasks.iter().filter(|(n, t)| !t.hidden && !n.starts_with('_') && seen.insert(n.to_string()));
+            for (name, t) in fresh {
+                println!("{name}\t{}", first_line(t.description.as_deref().unwrap_or("task")));
+            }
+        }
+    }
+    for c in Cli::command().get_subcommands().filter(|c| !c.is_hide_set() && !seen.contains(c.get_name())) {
+        let about = c.get_about().map(ToString::to_string).unwrap_or_default();
+        println!("{}\t{}", c.get_name(), first_line(&about));
+    }
 }
 
 /// Run, then rerun on every change, until interrupted. The workspace is

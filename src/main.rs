@@ -1,6 +1,7 @@
 mod args;
 mod cache;
 mod cli;
+mod complete;
 mod config;
 mod events;
 mod exec;
