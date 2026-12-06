@@ -1,6 +1,6 @@
 //! Command-line interface.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -96,6 +96,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CacheCmd,
     },
+    /// Run tasks, and again whenever the files they read change
+    Watch {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        tasks: Vec<String>,
+    },
     /// Create a giant.toml, with tasks guessed from the project
     Init,
     #[command(external_subcommand)]
@@ -110,6 +115,17 @@ enum CacheCmd {
     Clean,
     /// Print the cache directory
     Dir,
+    /// Serve the local cache over HTTP, for use as a shared remote cache
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:7878")]
+        addr: String,
+        /// Directory to serve [default: the local cache directory]
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Require `Authorization: Bearer <token>` (clients set GIANT_CACHE_TOKEN)
+        #[arg(long, env = "GIANT_CACHE_TOKEN", hide_env_values = true)]
+        token: Option<String>,
+    },
 }
 
 pub fn main() -> Result<i32> {
@@ -118,8 +134,16 @@ pub fn main() -> Result<i32> {
         Some(d) => std::fs::canonicalize(d).with_context(|| format!("no such directory {}", d.display()))?,
         None => std::env::current_dir()?,
     };
-    if let Some(Cmd::Init) = cli.cmd {
-        return crate::init::run(&cwd);
+    crate::signals::install();
+    match &cli.cmd {
+        Some(Cmd::Init) => return crate::init::run(&cwd),
+        Some(Cmd::Cache { cmd: CacheCmd::Serve { addr, dir, token } }) => {
+            let dir = dir.clone().unwrap_or_else(crate::cache::Store::default_dir);
+            crate::serve::serve(addr, dir, token.clone())?;
+            return Ok(0);
+        }
+        Some(Cmd::Watch { tasks }) => return watch(&cli, &cwd, tasks),
+        _ => {}
     }
     let ws = Workspace::discover(&cwd)?;
     let ctx = ws.context_package(&cwd)?;
@@ -156,7 +180,7 @@ pub fn main() -> Result<i32> {
             }
         }
         Some(Cmd::Cache { cmd }) => cache_cmd(&ws, cmd),
-        Some(Cmd::Init) => unreachable!("handled above"),
+        Some(Cmd::Init | Cmd::Watch { .. }) => unreachable!("handled above"),
     }
 }
 
@@ -199,10 +223,18 @@ fn is_task(ws: &Workspace, ctx: &str, word: &str) -> bool {
     label::parse_ref(word, ctx).is_ok_and(|r| ws.resolve(&r, ctx, None, true).is_ok())
 }
 
-fn execute(cli: &Cli, ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Result<i32> {
+fn prepare(ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Result<(Plan, Vec<Job>)> {
     let plan = Plan::build(ws, requests)?;
     let jobs = plan.nodes.iter().map(|n| Job::from_node(ws, n)).collect::<Result<Vec<_>>>()?;
+    Ok((plan, jobs))
+}
 
+fn execute(cli: &Cli, ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Result<i32> {
+    let (plan, jobs) = prepare(ws, requests)?;
+    execute_plan(cli, ws, &plan, jobs)
+}
+
+fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, jobs: Vec<Job>) -> Result<i32> {
     if cli.dry_run {
         let style = Style::detect();
         for j in &jobs {
@@ -242,9 +274,40 @@ fn execute(cli: &Cli, ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Resu
         state_dir: ws.state_dir(),
         force: cli.force,
     };
-    let code = exec::run(&plan, jobs, ctx, &opts);
+    let code = exec::run(plan, jobs, ctx, &opts);
     bus.finish();
     Ok(code)
+}
+
+/// Run, then rerun on every change, until interrupted. The workspace is
+/// reloaded each round so config edits apply; a broken config is reported and
+/// waited out.
+fn watch(cli: &Cli, cwd: &Path, words: &[String]) -> Result<i32> {
+    let style = Style::detect();
+    let mut root = cwd.to_path_buf();
+    let mut patterns = (vec![format!("**/{}", crate::config::FILE_NAME)], Vec::new());
+    loop {
+        let round = || -> Result<(PathBuf, crate::watch::Patterns)> {
+            let ws = Workspace::discover(cwd)?;
+            let ctx = ws.context_package(cwd)?;
+            let (plan, jobs) = prepare(&ws, &parse_requests(&ws, &ctx, words)?)?;
+            let patterns = crate::watch::patterns(&jobs);
+            execute_plan(cli, &ws, &plan, jobs)?;
+            Ok((ws.root.clone(), patterns))
+        };
+        match round() {
+            Ok(r) => (root, patterns) = r,
+            Err(e) => eprintln!("{} {e:#}", style.red("error:")),
+        }
+        if crate::signals::interrupted() {
+            return Ok(130);
+        }
+        eprintln!("{}", style.dim("watching for changes (ctrl-c to stop)"));
+        let before = crate::watch::snapshot(&root, &patterns)?;
+        if !crate::watch::wait_for_change(&root, &patterns, before)? {
+            return Ok(130);
+        }
+    }
 }
 
 fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
@@ -376,6 +439,7 @@ fn cache_cmd(ws: &Workspace, cmd: &CacheCmd) -> Result<i32> {
     let store = ws.store();
     match cmd {
         CacheCmd::Dir => println!("{}", store.dir().display()),
+        CacheCmd::Serve { .. } => unreachable!("handled before workspace discovery"),
         CacheCmd::Stats => {
             let (actions, blobs, bytes) = store.stats();
             println!("{}\n  {actions} actions, {blobs} blobs, {:.1} MiB", store.dir().display(), mib(bytes));

@@ -14,6 +14,7 @@ use crate::events::{Bus, Event, Status};
 use crate::files::{self, Globs, Hasher};
 use crate::job::{Job, LastRun};
 use crate::plan::Plan;
+use crate::signals::{self, interrupted};
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -75,7 +76,7 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
     let mut exit_code = 0;
 
     loop {
-        if !aborted || opts.keep_going {
+        if !interrupted() && (!aborted || opts.keep_going) {
             for i in 0..n {
                 if running >= opts.jobs.max(1) || interactive_running {
                     break;
@@ -162,7 +163,11 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
     if let Err(e) = ctx.hasher.save() {
         eprintln!("giant: warning: saving stat cache: {e:#}");
     }
-    if ok { 0 } else { exit_code.max(1) }
+    match (ok, interrupted()) {
+        (_, true) => 130,
+        (true, false) => 0,
+        (false, false) => exit_code.max(1),
+    }
 }
 
 fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Result<Outcome, Failure> {
@@ -337,17 +342,26 @@ fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Arc<Mutex<Vec<u8>>>>) ->
         let mut cmd = Command::new(prog);
         cmd.args(shell_args).arg(step).arg(&job.label.name).args(&job.args).current_dir(&cwd).envs(&job.env);
         let status = match io {
-            Io::Inherit => cmd.status().with_context(|| format!("starting `{prog}`"))?,
+            Io::Inherit => {
+                let status = signals::foreground(|| cmd.status()).with_context(|| format!("starting `{prog}`"))?;
+                if signals::killed_by_interrupt(&status) {
+                    signals::set_interrupted();
+                }
+                status
+            }
             Io::Pipe => {
                 cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                signals::own_group(&mut cmd);
                 let mut child = cmd.spawn().with_context(|| format!("starting `{prog}`"))?;
                 let out = child.stdout.take().expect("piped");
                 let err = child.stderr.take().expect("piped");
-                std::thread::scope(|s| {
-                    s.spawn(|| pump(out, false, &task, &ctx.bus, log));
-                    s.spawn(|| pump(err, true, &task, &ctx.bus, log));
-                });
-                child.wait()?
+                signals::with_group(child.id(), || {
+                    std::thread::scope(|s| {
+                        s.spawn(|| pump(out, false, &task, &ctx.bus, log));
+                        s.spawn(|| pump(err, true, &task, &ctx.bus, log));
+                    });
+                    child.wait()
+                })?
             }
         };
         if !status.success() {

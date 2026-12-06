@@ -11,7 +11,10 @@ mod label;
 mod plan;
 mod query;
 mod rules;
+mod serve;
+mod signals;
 mod ui;
+mod watch;
 mod workspace;
 
 fn main() {

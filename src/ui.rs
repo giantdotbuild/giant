@@ -155,6 +155,7 @@ impl Sink for Terminal {
                         self.failures.push((task.clone(), error.clone()));
                         let why = match (error, exit_code) {
                             (Some(e), _) => e.clone(),
+                            _ if crate::signals::interrupted() => "interrupted".into(),
                             (None, Some(c)) => format!("exited with code {c}"),
                             (None, None) => "killed by a signal".into(),
                         };

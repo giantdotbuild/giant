@@ -373,3 +373,80 @@ def concat(ctx):
     p.run(&["//doc:book"]).ok();
     assert_eq!(p.read("doc/book.txt"), "one\ntwo\nthree\n");
 }
+
+struct Server(std::process::Child, String);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn serve(dir: &Path, token: Option<&str>) -> Server {
+    use std::io::BufRead;
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_giant"));
+    cmd.args(["cache", "serve", "--addr", "127.0.0.1:0", "--dir"]).arg(dir).stderr(std::process::Stdio::piped());
+    match token {
+        Some(t) => cmd.env("GIANT_CACHE_TOKEN", t),
+        None => cmd.env_remove("GIANT_CACHE_TOKEN"),
+    };
+    let mut child = cmd.spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut line).unwrap();
+    let url = line.trim().rsplit(' ').next().unwrap().to_string();
+    assert!(url.starts_with("http://127.0.0.1:"), "{line}");
+    Server(child, url)
+}
+
+#[test]
+fn remote_cache_shares_between_machines() {
+    let remote = tempfile::tempdir().unwrap();
+    let server = serve(remote.path(), Some("s3cret"));
+    let with_remote = |p: &Project, token: &str| {
+        let out = p.cmd(&["count"]).env("GIANT_REMOTE_CACHE", &server.1).env("GIANT_CACHE_TOKEN", token).output();
+        Run::from(out.unwrap()).ok()
+    };
+
+    // Wrong token: the build still works, the upload is refused with a warning.
+    let a = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    let r = with_remote(&a, "wrong");
+    assert!(r.stderr.contains("remote cache upload failed"), "{}", r.all());
+
+    let a = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    assert!(with_remote(&a, "s3cret").stdout.contains("ran-gen"));
+    // A fresh checkout with an empty local cache gets everything from the remote.
+    let b = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    let r = with_remote(&b, "s3cret");
+    assert!(!r.stdout.contains("ran-"), "{}", r.all());
+    assert_eq!(b.read("out/count.txt"), "1\n");
+}
+
+#[test]
+fn watch_reruns_on_change() {
+    use std::time::{Duration, Instant};
+    let p = Project::new(&[
+        ("giant.toml", "[task.t]\nrun = 'cat in.txt >> log.txt'\ninputs = ['in.txt']\n"),
+        ("in.txt", "one\n"),
+    ]);
+    let mut child =
+        p.cmd(&["watch", "t"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let wait_for = |want: &str| {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            if fs::read_to_string(p.root().join("log.txt")).is_ok_and(|s| s == want) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    };
+    let first = wait_for("one\n");
+    // Let the watcher take its snapshot before changing anything.
+    std::thread::sleep(Duration::from_millis(500));
+    p.write("in.txt", "two\n");
+    let second = wait_for("one\ntwo\n");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(first && second, "log: {:?}", fs::read_to_string(p.root().join("log.txt")));
+}

@@ -10,6 +10,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -62,6 +63,9 @@ pub struct Store {
 struct Remote {
     base: String,
     upload: bool,
+    /// `Authorization` header value, from `GIANT_CACHE_TOKEN`.
+    auth: Option<String>,
+    warned: AtomicBool,
     agent: ureq::Agent,
 }
 
@@ -78,6 +82,8 @@ impl Store {
         let remote = remote.map(|base| Remote {
             base: base.trim_end_matches('/').to_string(),
             upload,
+            auth: std::env::var("GIANT_CACHE_TOKEN").ok().filter(|t| !t.is_empty()).map(|t| format!("Bearer {t}")),
+            warned: Default::default(),
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(std::time::Duration::from_secs(30)))
                 .http_status_as_error(false)
@@ -136,10 +142,19 @@ impl Store {
         let bytes = serde_json::to_vec(result)?;
         write_atomic(&self.action_path(key), &bytes)?;
         if let Some(remote) = self.remote.as_ref().filter(|r| r.upload) {
-            for hash in result.blobs() {
-                remote.put(&shard("cas", hash), &fs::read(self.blob_path(hash))?)?;
+            // A flaky or misconfigured remote must not fail the build: warn once
+            // and carry on with the local cache.
+            let upload = || -> Result<()> {
+                for hash in result.blobs() {
+                    remote.put(&shard("cas", hash), &fs::read(self.blob_path(hash))?)?;
+                }
+                remote.put(&action_shard(key), &bytes)
+            };
+            if let Err(e) = upload()
+                && !remote.warned.swap(true, Ordering::Relaxed)
+            {
+                eprintln!("giant: warning: remote cache upload failed: {e:#}");
             }
-            remote.put(&action_shard(key), &bytes)?;
         }
         Ok(())
     }
@@ -250,8 +265,15 @@ impl Remote {
         format!("{}/{path}", self.base)
     }
 
+    fn authorize<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        match &self.auth {
+            Some(a) => req.header("Authorization", a),
+            None => req,
+        }
+    }
+
     fn get(&self, path: &str) -> Option<Vec<u8>> {
-        let mut resp = self.agent.get(&self.url(path)).call().ok()?;
+        let mut resp = self.authorize(self.agent.get(&self.url(path))).call().ok()?;
         if resp.status() != 200 {
             return None;
         }
@@ -261,7 +283,8 @@ impl Remote {
     }
 
     fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        let resp = self.agent.put(&self.url(path)).send(bytes).with_context(|| format!("uploading {path}"))?;
+        let resp =
+            self.authorize(self.agent.put(&self.url(path))).send(bytes).with_context(|| format!("uploading {path}"))?;
         if !resp.status().is_success() {
             bail!("remote cache rejected {path}: HTTP {}", resp.status());
         }
