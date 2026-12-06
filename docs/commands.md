@@ -1,0 +1,97 @@
+# Commands
+
+```text
+giant                          list tasks in this package (and the root)
+giant <task> [args] [task...]  run tasks
+giant list [--all]             list tasks; --all for every package
+giant watch <task> [args]      run, then rerun whenever the task's files change
+giant why <task>               explain whether a task would run, and why
+giant log <task>               output of a cached task's last run
+giant query <expr>             deps(x), rdeps(x) or a pattern, one label per line
+giant graph [tasks] [--format tree|dot|mermaid]
+giant affected --since <rev> [names] [--run]
+giant cache stats|dir|clean
+giant cache gc [--max-size 10G] [--max-age 30d]
+giant cache serve [--addr 127.0.0.1:7878] [--dir DIR] [--token T]
+giant init                     write a starter giant.toml
+giant completions <shell>      print a completion script (bash, zsh, fish, nu)
+```
+
+## Shell completion
+
+Completion offers the tasks of the package you're in, with their descriptions, and the built-in
+commands.
+
+```bash
+giant completions bash > ~/.local/share/bash-completion/completions/giant
+giant completions zsh > ~/.zfunc/_giant        # with fpath+=(~/.zfunc) before compinit
+giant completions fish > ~/.config/fish/completions/giant.fish
+giant completions nu | save -f ~/.config/nushell/giant.nu   # then `use giant.nu *` in config.nu
+```
+
+## Global flags
+
+| Flag | |
+|---|---|
+| `-j, --jobs N` | Tasks to run at once (default: CPUs, or `[workspace] jobs`) |
+| `-f, --force` | Ignore cache hits |
+| `-k, --keep-going` | After a failure, keep running tasks that don't depend on it |
+| `-n, --dry-run` | Print what would run |
+| `-q, --quiet` / `-v, --verbose` | Only errors / also commands and cache decisions |
+| `-C, --dir DIR` | Run as if started in `DIR` |
+| `--events SINK` | Write the event stream as JSON lines to `-` (stdout) or a file |
+| `--builtin` | Use the built-in command even if a task has the same name |
+
+## Task names and built-in commands
+
+`giant <name>` always runs your task if one has that name, even when it matches a built-in
+command such as `run`, `log` or `watch`. `giant --builtin log build` reaches the built-in.
+`giant list` mentions it when a task shadows a command.
+
+## Patterns
+
+| Pattern | Means |
+|---|---|
+| `build` | `build` in this package, else in the root |
+| `:build` | `build` in this package |
+| `//svc/api:build` | a task in another package |
+| `api:build`, `../lib:build` | relative to this package |
+| `//svc/...:test` | `test` in every package under `svc` |
+| `//svc/api` | (query, graph) every task in that package |
+
+## affected
+
+`giant affected --since main` lists the tasks touched by changes between `main` and the working
+copy, including uncommitted and untracked files. It uses jj when the workspace is in a jj repo,
+git otherwise.
+
+A task is affected when a changed file matches its `inputs`, or for a task without `inputs`,
+when the file is inside its package. Changing a package's `giant.toml` affects all its tasks;
+changing the root one affects everything. Dependents of affected tasks are affected too.
+
+```bash
+giant affected --since origin/main test --run   # run the affected `test` tasks
+```
+
+## Exit codes
+
+`0` on success. A failing task's exit code is passed through (the first one, if several fail).
+`130` after Ctrl-C. `2` for usage and configuration errors.
+
+## Ctrl-C
+
+The first Ctrl-C stops new tasks from starting and interrupts running ones, including their
+child processes. A second one kills them and exits. A task attached to the terminal (a lone
+task, or one marked `interactive`) handles Ctrl-C itself.
+
+## Event stream
+
+`--events -` (or `[workspace.events] sinks`) writes one JSON object per line:
+
+```json
+{"ts":1765065600123,"event":"cache_miss","task":"//:build","key":"9f2c…","reasons":["file src/main.rs changed"]}
+```
+
+Events: `build_started`, `task_started`, `cache_hit`, `cache_miss`, `command`, `output`,
+`task_finished` (`status`: `ok`, `cached`, `fresh`, `failed`, `skipped`), `build_finished`.
+Every event carries `ts`, milliseconds since the Unix epoch.
