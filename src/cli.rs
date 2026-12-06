@@ -1,16 +1,13 @@
 //! Command-line interface.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use crate::args;
-use crate::cache::Store;
 use crate::events::{self, Bus};
 use crate::exec;
-use crate::files::Hasher;
 use crate::job::{Job, LastRun};
 use crate::label::{self, Label};
 use crate::plan::Plan;
@@ -163,13 +160,6 @@ pub fn main() -> Result<i32> {
     }
 }
 
-fn open_store(ws: &Workspace) -> Store {
-    let c = &ws.settings.cache;
-    let dir = c.dir.as_ref().map_or_else(Store::default_dir, |d| ws.root.join(d));
-    let remote = std::env::var("GIANT_REMOTE_CACHE").ok().or_else(|| c.remote.clone()).filter(|r| !r.is_empty());
-    Store::open(dir, remote, c.upload.unwrap_or(true))
-}
-
 /// Split command-line words into task requests. A task that declares `args`
 /// takes as many words as it accepts; one that doesn't is followed by more
 /// task names, or takes the remaining words as positional arguments if the
@@ -246,8 +236,8 @@ fn execute(cli: &Cli, ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Resu
         keep_going: cli.keep_going,
     };
     let ctx = exec::Ctx {
-        store: Arc::new(open_store(ws)),
-        hasher: Arc::new(Hasher::load(&ws.root, &ws.state_dir())),
+        store: ws.store(),
+        hasher: ws.hasher(),
         bus: bus.clone(),
         state_dir: ws.state_dir(),
         force: cli.force,
@@ -321,8 +311,8 @@ fn resolve_one(ws: &Workspace, ctx: &str, task: &str) -> Result<Label> {
 fn why(ws: &Workspace, ctx: &str, task: &str) -> Result<i32> {
     let label = resolve_one(ws, ctx, task)?;
     let plan = Plan::build(ws, &[(label, Vec::new())])?;
-    let hasher = Hasher::load(&ws.root, &ws.state_dir());
-    let store = open_store(ws);
+    let hasher = ws.hasher();
+    let store = ws.store();
     let style = Style::detect();
     // Whether each cacheable node will rerun. Nodes come in dependency order,
     // so a node's deps are decided before it.
@@ -374,7 +364,7 @@ fn log(ws: &Workspace, ctx: &str, task: &str) -> Result<i32> {
         .with_context(|| format!("{label} has no recorded run (only cached tasks keep logs)"))?;
     match last.log {
         Some(hash) => {
-            let bytes = open_store(ws).read_blob(&hash)?;
+            let bytes = ws.store().read_blob(&hash)?;
             std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
         }
         None => eprintln!("{label} printed nothing"),
@@ -383,7 +373,7 @@ fn log(ws: &Workspace, ctx: &str, task: &str) -> Result<i32> {
 }
 
 fn cache_cmd(ws: &Workspace, cmd: &CacheCmd) -> Result<i32> {
-    let store = open_store(ws);
+    let store = ws.store();
     match cmd {
         CacheCmd::Dir => println!("{}", store.dir().display()),
         CacheCmd::Stats => {

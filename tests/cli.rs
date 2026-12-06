@@ -345,3 +345,31 @@ fn query_and_graph() {
     assert_eq!(p.run(&["query", "deps(count)"]).ok().stdout, "//:count\n//:gen\n");
     assert_eq!(p.run(&["graph", "count"]).ok().stdout, "count\n└── gen\n");
 }
+
+#[test]
+fn rule_backed_task() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        (
+            "rules/concat.star",
+            r#"
+def concat(ctx):
+    srcs = ctx.glob(["parts/*.txt"])
+    return task(
+        run = "cat {} > {}".format(" ".join(srcs), ctx.attrs["out"]),
+        inputs = srcs,
+        outputs = [ctx.attrs["out"]],
+    )
+"#,
+        ),
+        ("doc/giant.toml", "[task.book]\nrule = '//rules/concat.star:concat'\nout = 'book.txt'\n"),
+        ("doc/parts/1.txt", "one\n"),
+        ("doc/parts/2.txt", "two\n"),
+    ]);
+    p.run(&["//doc:book"]).ok();
+    assert_eq!(p.read("doc/book.txt"), "one\ntwo\n");
+    assert!(p.run(&["//doc:book"]).ok().stderr.contains("up to date"));
+    p.write("doc/parts/3.txt", "three\n");
+    p.run(&["//doc:book"]).ok();
+    assert_eq!(p.read("doc/book.txt"), "one\ntwo\nthree\n");
+}

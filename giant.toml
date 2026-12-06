@@ -1,0 +1,31 @@
+[workspace]
+
+[task.build]
+description = "Build the release binary"
+rule = "cargo_binary"
+crate = "giant"
+
+[task.test]
+description = "Run all tests (cached until sources change)"
+rule = "cargo_test"
+crate = "giant"
+
+[task.lint]
+description = "Clippy with warnings as errors"
+run = "cargo clippy --all-targets -- -D warnings"
+
+[task.fmt]
+description = "Format the code"
+run = "cargo fmt"
+
+[task.check]
+description = "Everything CI runs"
+deps = ["fmt-check", "lint", "test"]
+
+[task.fmt-check]
+run = "cargo fmt --check"
+hidden = true
+
+[task.install]
+description = "Install giant into ~/.cargo/bin"
+run = "cargo install --path . --locked"

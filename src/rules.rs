@@ -1,0 +1,628 @@
+//! Starlark rules: tasks that compute their own command, inputs and outputs.
+//!
+//! A rule is a Starlark function taking a `ctx` and returning `task(...)`.
+//! Rules see the world only through `ctx` (`read`, `exists`, `glob`, `env`,
+//! `run`, `run_json`), and every call is recorded. The next time the task is
+//! needed, the recorded reads are checked and the rule is skipped entirely if
+//! none changed. `run`/`run_json` results are kept in the action cache, keyed
+//! by command and input hashes, so discovery commands (`cargo metadata`,
+//! `go list`) only run when their inputs change.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use starlark::any::ProvidesStaticType;
+use starlark::environment::{FrozenModule, Globals, GlobalsBuilder, LibraryExtension, Module};
+use starlark::eval::{Evaluator, ReturnFileLoader};
+use starlark::starlark_module;
+use starlark::syntax::{AstModule, Dialect};
+use starlark::values::Value;
+use starlark::values::list::UnpackList;
+
+use crate::cache::{ActionResult, Store};
+use crate::config::{Run, TaskConfig};
+use crate::files::{self, Globs, Hasher};
+use crate::label::{self, Label};
+
+const PRELUDE: &str = include_str!("rules/prelude.star");
+const PRELUDE_NAME: &str = "@giant//prelude.star";
+
+/// Appended to the rule's module to build `ctx`. (Names starting with `_`
+/// are private to a module, hence no underscore prefix.)
+const MAKE_CTX: &str = r#"
+def giant_make_ctx(name, package, attrs):
+    return struct(
+        name = name,
+        package = package,
+        attrs = attrs,
+        read = read,
+        exists = exists,
+        glob = glob,
+        env = env,
+        run = run,
+        run_json = run_json,
+    )
+"#;
+
+/// A recorded observation made by a rule, with what was seen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Read {
+    File { path: String, hash: Option<String> },
+    Glob { include: Vec<String>, exclude: Vec<String>, hash: String },
+    Env { name: String, hash: Option<String> },
+    Run { key: String, cmd: Vec<String>, cwd: String, inputs: Vec<String> },
+}
+
+/// What a rule returns. Same field names as a TOML task.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleTask {
+    pub description: Option<String>,
+    pub run: Option<Run>,
+    #[serde(default)]
+    pub deps: Vec<String>,
+    pub inputs: Option<Vec<String>>,
+    #[serde(default)]
+    pub outputs: Vec<String>,
+    pub depfile: Option<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub dir: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Memo {
+    key: String,
+    reads: Vec<Read>,
+    result: RuleTask,
+}
+
+pub struct Rules {
+    root: PathBuf,
+    state_dir: PathBuf,
+    store: Arc<Store>,
+    hasher: Arc<Hasher>,
+}
+
+/// Mutable state reachable from native functions through `Evaluator::extra`.
+#[derive(ProvidesStaticType)]
+struct Recorder {
+    root: PathBuf,
+    pkg: String,
+    store: Arc<Store>,
+    hasher: Arc<Hasher>,
+    reads: RefCell<Vec<Read>>,
+}
+
+fn star_err(e: starlark::Error) -> anyhow::Error {
+    anyhow!("{e}")
+}
+
+fn recorder<'a>(eval: &'a Evaluator) -> anyhow::Result<&'a Recorder> {
+    eval.extra.and_then(|e| e.downcast_ref::<Recorder>()).context("rule primitives are only available inside a rule")
+}
+
+impl Recorder {
+    /// A path as rules write it (package-relative, `//` workspace-relative,
+    /// or absolute inside the workspace) to workspace-relative.
+    fn ws_path(&self, p: &str) -> Result<String> {
+        if !p.starts_with("//") && Path::new(p).is_absolute() {
+            let rel = Path::new(p).strip_prefix(&self.root).map_err(|_| anyhow!("{p} is outside the workspace"))?;
+            return Ok(crate::workspace::path_to_rel(rel));
+        }
+        files::to_workspace_pattern(p, &self.pkg)
+    }
+
+    /// Workspace-relative back to how a rule writes paths: package-relative
+    /// inside the package, `//`-prefixed outside it.
+    fn rule_path(&self, ws_rel: &str) -> String {
+        if self.pkg.is_empty() {
+            return ws_rel.to_string();
+        }
+        match ws_rel.strip_prefix(&self.pkg).and_then(|rest| rest.strip_prefix('/')) {
+            Some(rest) => rest.to_string(),
+            None => format!("//{ws_rel}"),
+        }
+    }
+
+    fn ws_paths(&self, paths: &[String]) -> Result<Vec<String>> {
+        paths.iter().map(|p| self.ws_path(p)).collect()
+    }
+
+    fn record(&self, r: Read) {
+        self.reads.borrow_mut().push(r);
+    }
+
+    /// Record a file observation and return its workspace-relative path.
+    fn observe_file(&self, path: &str) -> Result<String> {
+        let rel = self.ws_path(path)?;
+        let hash = self.hasher.hash(&rel).ok();
+        self.record(Read::File { path: rel.clone(), hash });
+        Ok(rel)
+    }
+
+    fn run(&self, cmd: &[String], inputs: &[String]) -> Result<Vec<u8>> {
+        let (prog, args) = cmd.split_first().context("run: empty command")?;
+        let inputs = self.ws_paths(inputs)?;
+        let key = run_key(&self.root, &self.hasher, cmd, &self.pkg, &inputs)?;
+        self.record(Read::Run { key: key.clone(), cmd: cmd.to_vec(), cwd: self.pkg.clone(), inputs });
+        if let Some(stdout) =
+            self.store.get_action(&key).and_then(|r| r.log).and_then(|h| self.store.read_blob(&h).ok())
+        {
+            return Ok(stdout);
+        }
+        let out = Command::new(prog)
+            .args(args)
+            .current_dir(self.root.join(&self.pkg))
+            .output()
+            .with_context(|| format!("running `{}`", cmd.join(" ")))?;
+        if !out.status.success() {
+            bail!("`{}` failed: {}", cmd.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        }
+        let log = Some(self.store.put_bytes(&out.stdout)?);
+        self.store.put_action(&key, &ActionResult { outputs: Vec::new(), log, duration_ms: 0 })?;
+        Ok(out.stdout)
+    }
+}
+
+fn run_key(root: &Path, hasher: &Hasher, cmd: &[String], cwd: &str, inputs: &[String]) -> Result<String> {
+    let files = files::hash_all(hasher, &Globs::new(inputs, &[])?.walk(root, true)?)?;
+    let mut h = blake3::Hasher::new();
+    h.update(b"giant-rule-run-v1");
+    h.update(&serde_json::to_vec(&(cmd, cwd, files))?);
+    Ok(h.finalize().to_hex().to_string())
+}
+
+fn glob_hash(list: &[String]) -> String {
+    files::hash_bytes(list.join("\n").as_bytes())
+}
+
+fn env_hash(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|v| files::hash_bytes(v.as_bytes()))
+}
+
+/// Parse JSON, or a stream of concatenated JSON values (as `go list -json`
+/// prints) into a list.
+fn parse_json(bytes: &[u8]) -> Result<serde_json::Value> {
+    if let Ok(v) = serde_json::from_slice(bytes) {
+        return Ok(v);
+    }
+    let values = serde_json::Deserializer::from_slice(bytes)
+        .into_iter::<serde_json::Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .context("command output is not JSON")?;
+    Ok(serde_json::Value::Array(values))
+}
+
+#[starlark_module]
+fn primitives(builder: &mut GlobalsBuilder) {
+    /// Contents of a file, relative to the package (`//` for the workspace root).
+    fn read(path: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
+        let r = recorder(eval)?;
+        let rel = r.observe_file(path)?;
+        std::fs::read_to_string(r.root.join(&rel)).with_context(|| format!("read: {path}"))
+    }
+
+    /// An absolute path inside the workspace, as a package-relative (or `//`) path.
+    fn relpath(path: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
+        let r = recorder(eval)?;
+        Ok(r.rule_path(&r.ws_path(path)?))
+    }
+
+    fn exists(path: &str, eval: &mut Evaluator) -> anyhow::Result<bool> {
+        let r = recorder(eval)?;
+        let rel = r.observe_file(path)?;
+        Ok(r.root.join(rel).exists())
+    }
+
+    /// Files matching the patterns, as paths relative to the package.
+    fn glob(
+        include: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] exclude: UnpackList<String>,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<Vec<String>> {
+        let r = recorder(eval)?;
+        let inc = r.ws_paths(&include.items)?;
+        let exc = r.ws_paths(&exclude.items)?;
+        let list = Globs::new(&inc, &exc)?.walk(&r.root, true)?;
+        r.record(Read::Glob { include: inc, exclude: exc, hash: glob_hash(&list) });
+        Ok(list.iter().map(|p| r.rule_path(p)).collect())
+    }
+
+    fn env(name: &str, #[starlark(default = "")] default: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
+        let r = recorder(eval)?;
+        r.record(Read::Env { name: name.to_string(), hash: env_hash(name) });
+        Ok(std::env::var(name).unwrap_or_else(|_| default.to_string()))
+    }
+
+    /// Run a command in the package directory and return its stdout. Cached
+    /// on the command and the hashes of `inputs`.
+    fn run(
+        cmd: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] inputs: UnpackList<String>,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<String> {
+        let out = recorder(eval)?.run(&cmd.items, &inputs.items)?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// Like `run`, parsing stdout as JSON (or a stream of JSON values).
+    fn run_json<'v>(
+        cmd: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] inputs: UnpackList<String>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<Value<'v>> {
+        let out = recorder(eval)?.run(&cmd.items, &inputs.items)?;
+        Ok(eval.heap().alloc(parse_json(&out)?))
+    }
+
+    /// The value a rule returns: the same fields as a task in giant.toml.
+    fn task<'v>(#[starlark(kwargs)] kwargs: Value<'v>) -> anyhow::Result<Value<'v>> {
+        Ok(kwargs)
+    }
+}
+
+fn globals() -> Globals {
+    GlobalsBuilder::extended_by(&[
+        LibraryExtension::StructType,
+        LibraryExtension::Json,
+        LibraryExtension::Map,
+        LibraryExtension::Filter,
+        LibraryExtension::Print,
+    ])
+    .with(primitives)
+    .build()
+}
+
+/// Rule source files, with everything they `load`.
+#[derive(Default)]
+struct Sources {
+    /// (module id, source) in load order; the entry file is last.
+    files: Vec<(String, String)>,
+}
+
+impl Sources {
+    fn identity(&self) -> String {
+        files::hash_bytes(&serde_json::to_vec(&self.files).expect("sources serialize"))
+    }
+}
+
+impl Rules {
+    pub fn new(root: PathBuf, state_dir: PathBuf, store: Arc<Store>, hasher: Arc<Hasher>) -> Rules {
+        Rules { root, state_dir, store, hasher }
+    }
+
+    /// Where a rule reference points: (module id, function name). Bare names
+    /// are built-in rules; `path.star:name` is a file relative to the package,
+    /// or the workspace root with `//`.
+    fn locate(&self, rule: &str, pkg: &str) -> Result<(String, String)> {
+        match rule.rsplit_once(':') {
+            None => Ok((PRELUDE_NAME.to_string(), rule.to_string())),
+            Some((file, name)) => {
+                if !file.ends_with(".star") {
+                    bail!("rule `{rule}`: expected `path/to/file.star:function`");
+                }
+                Ok((format!("//{}", files::to_workspace_pattern(file, pkg)?), name.to_string()))
+            }
+        }
+    }
+
+    fn source(&self, id: &str) -> Result<String> {
+        if id == PRELUDE_NAME {
+            return Ok(PRELUDE.to_string());
+        }
+        let rel = id.strip_prefix("//").unwrap_or(id);
+        std::fs::read_to_string(self.root.join(rel)).with_context(|| format!("reading rule file {id}"))
+    }
+
+    fn collect_sources(&self, id: &str, out: &mut Sources, stack: &mut Vec<String>) -> Result<()> {
+        if out.files.iter().any(|(f, _)| f == id) {
+            return Ok(());
+        }
+        if stack.iter().any(|s| s == id) {
+            bail!("load cycle: {} -> {id}", stack.join(" -> "));
+        }
+        let src = self.source(id)?;
+        let ast = AstModule::parse(id, src.clone(), &Dialect::Extended).map_err(star_err)?;
+        stack.push(id.to_string());
+        for load in ast.loads() {
+            self.collect_sources(&resolve_load(id, load.module_id)?, out, stack)?;
+        }
+        stack.pop();
+        out.files.push((id.to_string(), src));
+        Ok(())
+    }
+
+    /// Expand a rule-backed task into a plain one.
+    pub fn expand(&self, label: &Label, cfg: &TaskConfig) -> Result<TaskConfig> {
+        let rule = cfg.rule.as_deref().expect("expand is only called for rule tasks");
+        let (module_id, func) = self.locate(rule, &label.pkg)?;
+        let mut sources = Sources::default();
+        self.collect_sources(&module_id, &mut sources, &mut Vec::new())?;
+        let attrs = serde_json::to_value(&cfg.attrs)?;
+        let key = files::hash_bytes(&serde_json::to_vec(&(sources.identity(), &func, label, &attrs))?);
+
+        let memo_path = self.memo_path(label);
+        let memo: Option<Memo> = std::fs::read(&memo_path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let result = match memo.filter(|m| m.key == key && self.still_valid(&m.reads)) {
+            Some(m) => m.result,
+            None => {
+                let (result, reads) = self
+                    .evaluate(&sources, &func, label, attrs)
+                    .with_context(|| format!("evaluating rule `{rule}` for {label}"))?;
+                let memo = Memo { key, reads, result };
+                files::write_atomic(&memo_path, &serde_json::to_vec_pretty(&memo)?)?;
+                memo.result
+            }
+        };
+        Ok(merge(cfg, result))
+    }
+
+    fn memo_path(&self, label: &Label) -> PathBuf {
+        let name = files::hash_bytes(label.to_string().as_bytes());
+        self.state_dir.join("rules").join(format!("{}.json", &name[..32]))
+    }
+
+    fn still_valid(&self, reads: &[Read]) -> bool {
+        reads.iter().all(|r| match r {
+            Read::File { path, hash } => self.hasher.hash(path).ok() == *hash,
+            Read::Glob { include, exclude, hash } => Globs::new(include, exclude)
+                .and_then(|g| g.walk(&self.root, true))
+                .is_ok_and(|list| glob_hash(&list) == *hash),
+            Read::Env { name, hash } => env_hash(name) == *hash,
+            Read::Run { key, cmd, cwd, inputs } => {
+                run_key(&self.root, &self.hasher, cmd, cwd, inputs).is_ok_and(|k| k == *key)
+            }
+        })
+    }
+
+    fn evaluate(
+        &self,
+        sources: &Sources,
+        func: &str,
+        label: &Label,
+        attrs: serde_json::Value,
+    ) -> Result<(RuleTask, Vec<Read>)> {
+        let globals = globals();
+        let rec = Recorder {
+            root: self.root.clone(),
+            pkg: label.pkg.clone(),
+            store: self.store.clone(),
+            hasher: self.hasher.clone(),
+            reads: RefCell::new(Vec::new()),
+        };
+        // Dependencies first, frozen so later modules can load them.
+        let mut frozen: BTreeMap<String, FrozenModule> = BTreeMap::new();
+        let ((id, src), deps) = sources.files.split_last().context("no rule sources")?;
+        for (id, src) in deps {
+            let m = eval_module(id, src, &globals, &frozen, &rec, None)?;
+            frozen.insert(id.clone(), m.context("module frozen")?);
+        }
+        let mut out: Option<Result<serde_json::Value>> = None;
+        eval_module(
+            id,
+            src,
+            &globals,
+            &frozen,
+            &rec,
+            Some(&mut |module, eval| {
+                out = Some((|| {
+                    let rule = module.get(func).with_context(|| format!("no rule `{func}` in {id}"))?;
+                    eval.eval_module(
+                        AstModule::parse("<ctx>", MAKE_CTX.into(), &Dialect::Extended).map_err(star_err)?,
+                        &globals,
+                    )
+                    .map_err(star_err)?;
+                    let make = module.get("giant_make_ctx").context("ctx helper")?;
+                    let heap = module.heap();
+                    let ctx = eval
+                        .eval_function(
+                            make,
+                            &[
+                                heap.alloc(label.name.as_str()),
+                                heap.alloc(label.pkg.as_str()),
+                                heap.alloc(attrs.clone()),
+                            ],
+                            &[],
+                        )
+                        .map_err(star_err)?;
+                    eval.eval_function(rule, &[ctx], &[]).map_err(star_err)?.to_json_value()
+                })());
+            }),
+        )?;
+        let value = out.context("rule did not run")??;
+        let task: RuleTask = serde_json::from_value(value).context("rule result")?;
+        Ok((task, rec.reads.into_inner()))
+    }
+}
+
+type Then<'f> = &'f mut dyn for<'v> FnMut(&Module<'v>, &mut Evaluator<'v, '_, '_>);
+
+/// Evaluate one module. With `then`, call it with the live module instead of
+/// freezing.
+fn eval_module(
+    id: &str,
+    src: &str,
+    globals: &Globals,
+    frozen: &BTreeMap<String, FrozenModule>,
+    rec: &Recorder,
+    then: Option<Then<'_>>,
+) -> Result<Option<FrozenModule>> {
+    let ast = AstModule::parse(id, src.to_string(), &Dialect::Extended).map_err(star_err)?;
+    let loads: Vec<(String, String)> = ast
+        .loads()
+        .iter()
+        .map(|l| Ok((l.module_id.to_string(), resolve_load(id, l.module_id)?)))
+        .collect::<Result<_>>()?;
+    let modules = loads.iter().map(|(written, resolved)| (written.as_str(), &frozen[resolved])).collect();
+    let loader = ReturnFileLoader { modules: &modules };
+    Module::with_temp_heap(|module| {
+        {
+            let mut eval = Evaluator::new(&module);
+            eval.extra = Some(rec);
+            eval.set_loader(&loader);
+            eval.eval_module(ast, globals).map_err(star_err)?;
+            if let Some(then) = then {
+                then(&module, &mut eval);
+                return Ok(None);
+            }
+        }
+        Ok(Some(module.freeze().map_err(|e| anyhow!("{e:?}"))?))
+    })
+}
+
+/// `load("//rules/x.star", ...)` is workspace-relative; anything else is
+/// relative to the loading file.
+fn resolve_load(from: &str, target: &str) -> Result<String> {
+    if target.starts_with("//") || target.starts_with('@') {
+        return Ok(target.to_string());
+    }
+    let dir = from.strip_prefix("//").and_then(|f| f.rsplit_once('/')).map_or("", |(d, _)| d);
+    Ok(format!("//{}", label::normalize(&label::join(dir, target))?))
+}
+
+/// Fields set in giant.toml win over the rule's; deps and env are combined.
+fn merge(cfg: &TaskConfig, rule: RuleTask) -> TaskConfig {
+    let mut out = cfg.clone();
+    out.description = cfg.description.clone().or(rule.description);
+    out.run = cfg.run.clone().or(rule.run);
+    out.inputs = cfg.inputs.clone().or(rule.inputs);
+    if out.outputs.is_empty() {
+        out.outputs = rule.outputs;
+    }
+    out.depfile = cfg.depfile.clone().or(rule.depfile);
+    out.dir = cfg.dir.clone().or(rule.dir);
+    out.deps = rule.deps.into_iter().chain(cfg.deps.iter().cloned()).collect();
+    out.env = rule.env.into_iter().chain(cfg.env.clone()).collect();
+    out.rule = None;
+    out.attrs.clear();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct Fixture {
+        _tmp: tempfile::TempDir,
+        root: PathBuf,
+        rules: Rules,
+    }
+
+    fn fixture(files: &[(&str, &str)]) -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        for (rel, text) in files {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        let store = Arc::new(Store::open(root.join(".cache"), None, false));
+        let hasher = Arc::new(Hasher::load(&root, &root.join(".giant")));
+        let rules = Rules::new(root.clone(), root.join(".giant"), store, hasher);
+        Fixture { _tmp: tmp, root, rules }
+    }
+
+    fn task(rule: &str, attrs: &[(&str, &str)]) -> TaskConfig {
+        TaskConfig {
+            rule: Some(rule.into()),
+            attrs: attrs.iter().map(|(k, v)| (k.to_string(), toml::Value::String(v.to_string()))).collect(),
+            ..Default::default()
+        }
+    }
+
+    const RULE: &str = r#"
+load("helpers.star", "prefix")
+
+def copy(ctx):
+    srcs = ctx.glob(["src/*.txt"])
+    count = ctx.run(["sh", "-c", "echo run >> ../runs.log; ls src | wc -l"], inputs = ["src/*.txt"]).strip()
+    return task(
+        run = prefix + " " + " ".join(srcs) + " > " + ctx.attrs["out"],
+        inputs = srcs,
+        outputs = [ctx.attrs["out"]],
+        description = "copies " + count + " files",
+    )
+"#;
+
+    #[test]
+    fn evaluates_user_rule_with_loads() {
+        let f = fixture(&[
+            ("rules/copy.star", RULE),
+            ("rules/helpers.star", "prefix = 'cat'\n"),
+            ("pkg/src/a.txt", "a"),
+            ("pkg/src/b.txt", "b"),
+        ]);
+        let label = Label::new("pkg", "copy");
+        let t = f.rules.expand(&label, &task("//rules/copy.star:copy", &[("out", "all.txt")])).unwrap();
+        assert_eq!(t.run.unwrap().steps(), ["cat src/a.txt src/b.txt > all.txt"]);
+        assert_eq!(t.inputs.unwrap(), ["src/a.txt", "src/b.txt"]);
+        assert_eq!(t.outputs, ["all.txt"]);
+        assert_eq!(t.description.as_deref(), Some("copies 2 files"));
+        assert!(t.rule.is_none());
+    }
+
+    #[test]
+    fn memoized_until_a_read_changes() {
+        let f =
+            fixture(&[("rules/copy.star", RULE), ("rules/helpers.star", "prefix = 'cat'\n"), ("pkg/src/a.txt", "a")]);
+        let label = Label::new("pkg", "copy");
+        let cfg = task("//rules/copy.star:copy", &[("out", "all.txt")]);
+        let runs = || fs::read_to_string(f.root.join("runs.log")).unwrap().lines().count();
+        f.rules.expand(&label, &cfg).unwrap();
+        f.rules.expand(&label, &cfg).unwrap();
+        assert_eq!(runs(), 1, "second expansion reuses the memo");
+
+        fs::write(f.root.join("pkg/src/b.txt"), "b").unwrap();
+        let t = f.rules.expand(&label, &cfg).unwrap();
+        assert_eq!(t.inputs.unwrap().len(), 2);
+        assert_eq!(runs(), 2, "glob changed: rule and its command rerun");
+
+        // Rule source changes invalidate too.
+        fs::write(f.root.join("rules/helpers.star"), "prefix = 'cat -n'\n").unwrap();
+        let t = f.rules.expand(&label, &cfg).unwrap();
+        assert!(t.run.unwrap().steps()[0].starts_with("cat -n"));
+        assert_eq!(runs(), 2, "same command and inputs: cached run");
+    }
+
+    #[test]
+    fn toml_fields_win() {
+        let f = fixture(&[("rules/copy.star", RULE), ("rules/helpers.star", "prefix = 'cat'\n")]);
+        let mut cfg = task("//rules/copy.star:copy", &[("out", "o")]);
+        cfg.run = Some(Run::Script("custom".into()));
+        cfg.deps = vec!["x".into()];
+        let t = f.rules.expand(&Label::new("", "c"), &cfg).unwrap();
+        assert_eq!(t.run.unwrap().steps(), ["custom"]);
+        assert_eq!(t.deps, ["x"]);
+    }
+
+    #[test]
+    fn errors_name_the_rule() {
+        let f = fixture(&[("r.star", "def bad(ctx):\n    return task(nope = 1)\n")]);
+        let err = f.rules.expand(&Label::new("", "t"), &task("//r.star:bad", &[])).unwrap_err();
+        assert!(format!("{err:#}").contains("nope"), "{err:#}");
+        let err = f.rules.expand(&Label::new("", "t"), &task("//r.star:missing", &[])).unwrap_err();
+        assert!(format!("{err:#}").contains("no rule `missing`"), "{err:#}");
+    }
+
+    #[test]
+    fn json_streams() {
+        assert_eq!(parse_json(b"{\"a\":1}\n{\"a\":2}").unwrap(), serde_json::json!([{"a": 1}, {"a": 2}]));
+        assert_eq!(parse_json(b"[1]").unwrap(), serde_json::json!([1]));
+        assert!(parse_json(b"nope").is_err());
+    }
+
+    #[test]
+    fn load_paths() {
+        assert_eq!(resolve_load("//rules/a.star", "b.star").unwrap(), "//rules/b.star");
+        assert_eq!(resolve_load("//rules/a.star", "//x/c.star").unwrap(), "//x/c.star");
+        assert_eq!(resolve_load("//a.star", "lib/b.star").unwrap(), "//lib/b.star");
+    }
+}

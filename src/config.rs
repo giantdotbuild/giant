@@ -109,7 +109,7 @@ pub struct TaskConfig {
     pub attrs: BTreeMap<String, toml::Value>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum Run {
     Script(String),

@@ -10,6 +10,7 @@ mod job;
 mod label;
 mod plan;
 mod query;
+mod rules;
 mod ui;
 mod workspace;
 

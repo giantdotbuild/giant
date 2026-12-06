@@ -1,15 +1,19 @@
 //! Workspace discovery: finding the root, loading packages lazily, resolving
 //! task references to labels.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
+use crate::cache::Store;
 use crate::config::{self, Config, TaskConfig, WorkspaceConfig};
+use crate::files::Hasher;
 use crate::label::{self, Label, TaskRef};
+use crate::rules::Rules;
 
 pub struct Package {
     pub rel: String,
@@ -31,6 +35,9 @@ pub struct Workspace {
     pub settings: WorkspaceConfig,
     packages: RefCell<HashMap<String, Option<Rc<Package>>>>,
     scanned: RefCell<Option<Vec<String>>>,
+    expanded: RefCell<HashMap<Label, Rc<TaskConfig>>>,
+    store: OnceCell<Arc<Store>>,
+    hasher: OnceCell<Arc<Hasher>>,
 }
 
 impl Workspace {
@@ -66,7 +73,15 @@ impl Workspace {
 
     fn from_root(root: PathBuf, mut cfg: Config) -> Result<Workspace> {
         let settings = cfg.workspace.take().unwrap_or_default();
-        let ws = Workspace { root, settings, packages: RefCell::new(HashMap::new()), scanned: RefCell::new(None) };
+        let ws = Workspace {
+            root,
+            settings,
+            packages: RefCell::default(),
+            scanned: RefCell::default(),
+            expanded: RefCell::default(),
+            store: OnceCell::new(),
+            hasher: OnceCell::new(),
+        };
         let pkg = ws.build_package(String::new(), cfg)?;
         ws.packages.borrow_mut().insert(String::new(), Some(Rc::new(pkg)));
         Ok(ws)
@@ -74,6 +89,24 @@ impl Workspace {
 
     pub fn state_dir(&self) -> PathBuf {
         self.root.join(".giant")
+    }
+
+    /// The cache store: `[workspace.cache]` settings, `GIANT_REMOTE_CACHE`
+    /// overriding the remote.
+    pub fn store(&self) -> Arc<Store> {
+        self.store
+            .get_or_init(|| {
+                let c = &self.settings.cache;
+                let dir = c.dir.as_ref().map_or_else(Store::default_dir, |d| self.root.join(d));
+                let remote =
+                    std::env::var("GIANT_REMOTE_CACHE").ok().or_else(|| c.remote.clone()).filter(|r| !r.is_empty());
+                Arc::new(Store::open(dir, remote, c.upload.unwrap_or(true)))
+            })
+            .clone()
+    }
+
+    pub fn hasher(&self) -> Arc<Hasher> {
+        self.hasher.get_or_init(|| Arc::new(Hasher::load(&self.root, &self.state_dir()))).clone()
     }
 
     pub fn shell(&self) -> Vec<String> {
@@ -168,13 +201,20 @@ impl Workspace {
         rels.iter().filter_map(|r| self.package(r).transpose()).collect()
     }
 
-    /// Look up a single label.
+    /// Look up a single label. Rule-backed tasks come back expanded.
     pub fn task(&self, label: &Label) -> Result<Rc<TaskConfig>> {
         let pkg = self.package(&label.pkg)?.with_context(|| format!("no package `//{}`", label.pkg))?;
-        match pkg.tasks.get(&label.name) {
-            Some(t) => Ok(t.clone()),
-            None => bail!("{}", unknown_task(&label.name, &pkg)),
+        let Some(t) = pkg.tasks.get(&label.name) else { bail!("{}", unknown_task(&label.name, &pkg)) };
+        if t.rule.is_none() {
+            return Ok(t.clone());
         }
+        if let Some(t) = self.expanded.borrow().get(label) {
+            return Ok(t.clone());
+        }
+        let rules = Rules::new(self.root.clone(), self.state_dir(), self.store(), self.hasher());
+        let t = Rc::new(rules.expand(label, t)?);
+        self.expanded.borrow_mut().insert(label.clone(), t.clone());
+        Ok(t)
     }
 
     /// Resolve a reference to concrete labels.
