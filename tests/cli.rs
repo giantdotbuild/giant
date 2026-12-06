@@ -460,3 +460,18 @@ fn env_values_expand() {
     let out = p.run(&["//app:show"]).ok().stdout;
     assert_eq!(out.trim(), format!("{}/bin:none", p.root().display()));
 }
+
+#[test]
+fn tasks_shadow_builtin_commands() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task]\nrun = 'echo task-run ${1:-}'\nlog = 'echo task-log'\nbuild = 'true'\n",
+    )]);
+    assert_eq!(p.run(&["run"]).ok().stdout, "task-run\n");
+    assert_eq!(p.run(&["run", "x"]).ok().stdout, "task-run x\n");
+    assert_eq!(p.run(&["-q", "log"]).ok().stdout, "task-log\n");
+    assert!(p.run(&[]).ok().stdout.contains("--builtin"));
+    // The built-in is still reachable.
+    let r = p.run(&["--builtin", "log", "build"]);
+    assert!(r.all().contains("no recorded run"), "{}", r.all());
+}

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::args;
 use crate::events::{self, Bus};
@@ -49,6 +49,9 @@ struct Cli {
     /// Run as if started in this directory
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     dir: Option<PathBuf>,
+    /// Use the built-in command even if a task has the same name
+    #[arg(long, global = true)]
+    builtin: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -128,8 +131,74 @@ enum CacheCmd {
     },
 }
 
+/// Flags that take a separate value, so the word after them isn't a command.
+const VALUE_FLAGS: [&str; 5] = ["-j", "--jobs", "--events", "-C", "--dir"];
+
+/// Built-in command names and aliases.
+fn builtins() -> Vec<String> {
+    Cli::command()
+        .get_subcommands()
+        .flat_map(|c| std::iter::once(c.get_name().to_string()).chain(c.get_all_aliases().map(str::to_string)))
+        .collect()
+}
+
+/// Index of the first word that isn't a flag or a flag's value.
+fn first_word(argv: &[String]) -> Option<usize> {
+    let mut i = 1;
+    while i < argv.len() {
+        let a = argv[i].as_str();
+        if a == "--" {
+            return None;
+        }
+        if !a.starts_with('-') {
+            return Some(i);
+        }
+        i += if VALUE_FLAGS.contains(&a) { 2 } else { 1 };
+    }
+    None
+}
+
+/// Does the workspace around `dir` define a task named `name` where a bare
+/// name would find it (the current package or the root)?
+fn is_task_name(dir: &Path, name: &str) -> bool {
+    let Ok(ws) = Workspace::discover(dir) else { return false };
+    let Ok(ctx) = ws.context_package(dir) else { return false };
+    ws.resolve(&crate::label::TaskRef::Name(name.to_string()), &ctx, None, true).is_ok()
+}
+
+/// The value of `-C`/`--dir` among `flags`, in any of its spellings.
+fn dir_flag(flags: &[String]) -> Option<&str> {
+    let mut it = flags.iter().map(String::as_str);
+    let mut found = None;
+    while let Some(a) = it.next() {
+        if a == "-C" || a == "--dir" {
+            found = it.next();
+        } else if let Some(v) = a.strip_prefix("--dir=").or_else(|| a.strip_prefix("-C").filter(|v| !v.is_empty())) {
+            found = Some(v);
+        }
+    }
+    found
+}
+
+/// A task named like a built-in command (`run`, `log`, `watch`...) wins, so
+/// `giant <task>` always means the task. `--builtin` gets the command back.
+fn shadow_builtins(mut argv: Vec<String>) -> Vec<String> {
+    if argv.iter().any(|a| a == "--builtin") {
+        return argv;
+    }
+    let Some(i) = first_word(&argv) else { return argv };
+    if !builtins().contains(&argv[i]) {
+        return argv;
+    }
+    let dir = dir_flag(&argv[..i]).map(PathBuf::from).or_else(|| std::env::current_dir().ok());
+    if dir.is_some_and(|d| is_task_name(&d, &argv[i])) {
+        argv.insert(i, "run".into());
+    }
+    argv
+}
+
 pub fn main() -> Result<i32> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(shadow_builtins(std::env::args().collect()));
     let cwd = match &cli.dir {
         Some(d) => std::fs::canonicalize(d).with_context(|| format!("no such directory {}", d.display()))?,
         None => std::env::current_dir()?,
@@ -360,6 +429,15 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
             ws.root.join(crate::config::FILE_NAME).display()
         );
     }
+    let names = builtins();
+    let shadowed = [ws.package(ctx)?, Some(ws.root_package())]
+        .into_iter()
+        .flatten()
+        .find_map(|p| p.tasks.keys().find(|t| names.contains(t)).cloned());
+    if let Some(t) = shadowed {
+        let note = format!("note: `giant {t}` runs your task; `giant --builtin {t}` runs the built-in command");
+        println!("\n{}", style.dim(&note));
+    }
     Ok(0)
 }
 
@@ -455,4 +533,29 @@ fn cache_cmd(ws: &Workspace, cmd: &CacheCmd) -> Result<i32> {
 
 fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn finds_first_word() {
+        assert_eq!(first_word(&argv("giant -j 4 -f build")), Some(4));
+        assert_eq!(first_word(&argv("giant --events - -C x build")), Some(5));
+        assert_eq!(first_word(&argv("giant -f")), None);
+        assert_eq!(first_word(&argv("giant -- build")), None);
+    }
+
+    #[test]
+    fn dir_flag_spellings() {
+        assert_eq!(dir_flag(&argv("giant -C a")), Some("a"));
+        assert_eq!(dir_flag(&argv("giant --dir=b")), Some("b"));
+        assert_eq!(dir_flag(&argv("giant -Cc -f")), Some("c"));
+        assert_eq!(dir_flag(&argv("giant -f")), None);
+    }
 }
