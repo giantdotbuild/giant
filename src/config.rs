@@ -33,6 +33,10 @@ pub struct WorkspaceConfig {
     pub cache: CacheConfig,
     #[serde(default)]
     pub events: EventsConfig,
+    /// Inputs of every cached task, like toolchain lock files: workspace-relative
+    /// paths or globs, and `$VAR` for environment variables.
+    #[serde(default)]
+    pub inputs: Vec<String>,
     /// Extra discoverers for `giant init`, as `path.star:function`.
     #[serde(default)]
     pub discover: Vec<String>,

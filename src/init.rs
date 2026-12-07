@@ -137,7 +137,17 @@ fn inside_workspace(dir: &Path) -> bool {
 pub fn render(dir: &Path) -> String {
     let mut s = String::new();
     if !inside_workspace(dir) {
-        s.push_str("[workspace]\n\n");
+        s.push_str("[workspace]\n");
+        // What pins the toolchain is an input of everything.
+        let locks: Vec<_> = ["devenv.lock", "flake.lock", "rust-toolchain.toml", "rust-toolchain", ".tool-versions"]
+            .into_iter()
+            .filter(|f| dir.join(f).is_file())
+            .map(|f| format!("\"{f}\""))
+            .collect();
+        if !locks.is_empty() {
+            let _ = writeln!(s, "inputs = [{}]", locks.join(", "));
+        }
+        s.push('\n');
     }
     if let Some((file, tool, names)) = wrapped(dir) {
         let _ = writeln!(s, "# From the {file}: `giant <name> [args]` runs `{tool} <name> [args]`.");
@@ -336,6 +346,14 @@ mod tests {
         assert!(text.contains("cargo test"));
         let cfg = Config::parse(&text).unwrap();
         assert_eq!(cfg.task.len(), 4);
+    }
+
+    #[test]
+    fn toolchain_locks_are_workspace_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("devenv.lock"), "{}").unwrap();
+        let cfg = Config::parse(&render(tmp.path())).unwrap();
+        assert_eq!(cfg.workspace.unwrap().inputs, ["devenv.lock"]);
     }
 
     #[test]

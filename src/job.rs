@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::args;
@@ -46,6 +46,8 @@ pub struct CacheSpec {
     pub outputs: Vec<String>,
     /// Workspace-relative dep file path.
     pub depfile: Option<String>,
+    /// `[workspace] inputs` files. Kept apart because a dep file never narrows them.
+    pub workspace: Vec<String>,
 }
 
 impl Job {
@@ -113,11 +115,16 @@ impl Job {
             Some(inputs) => {
                 let p = &node.label.pkg;
                 let (inputs, excludes, env_inputs) = split_inputs(inputs, p)?;
+                let (workspace, ws_excludes, ws_env) = split_inputs(&ws.settings.inputs, "")?;
+                if !ws_excludes.is_empty() {
+                    bail!("`[workspace] inputs` can't exclude files with `!`");
+                }
                 let mut spec = CacheSpec {
                     inputs,
                     excludes,
-                    env_inputs,
+                    env_inputs: env_inputs.into_iter().chain(ws_env).collect(),
                     depfile: t.depfile.as_deref().map(|d| files::to_workspace_pattern(d, &cwd)).transpose()?,
+                    workspace,
                     ..Default::default()
                 };
                 for o in &t.outputs {
@@ -154,6 +161,7 @@ impl Job {
         let globs = Globs::new(&spec.inputs, &spec.excludes)?;
         let list = globs.walk(&self.root, true)?;
         let files = files::hash_all(hasher, &list)?;
+        let workspace = files::hash_all(hasher, &Globs::new(&spec.workspace, &[])?.walk(&self.root, true)?)?;
         let env_inputs = spec
             .env_inputs
             .iter()
@@ -173,6 +181,7 @@ impl Job {
             env,
             env_inputs,
             files,
+            workspace,
             deps,
             outputs: spec.outputs.clone(),
         })
@@ -206,6 +215,9 @@ pub struct KeyParts {
     pub env: BTreeMap<String, String>,
     pub env_inputs: BTreeMap<String, Option<String>>,
     pub files: BTreeMap<String, String>,
+    /// `[workspace] inputs`; empty for most, and then left out so keys don't change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace: BTreeMap<String, String>,
     pub deps: BTreeMap<String, String>,
     pub outputs: Vec<String>,
 }
@@ -255,6 +267,7 @@ impl KeyParts {
         let new_e: BTreeMap<_, _> = self.env_inputs.iter().map(|(k, v)| (k.clone(), fmt_opt(v))).collect();
         diff_maps(&old_e, &new_e, "env input $", &mut out);
         diff_maps(&old.files, &self.files, "file ", &mut out);
+        diff_maps(&old.workspace, &self.workspace, "workspace input ", &mut out);
         diff_maps(&old.deps, &self.deps, "dependency output ", &mut out);
         out
     }

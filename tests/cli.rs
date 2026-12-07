@@ -692,3 +692,32 @@ fn restore_removes_stale_output_files() {
     assert!(p.root().join("out/a.txt").exists());
     assert!(!p.root().join("out/b.txt").exists());
 }
+
+#[test]
+fn workspace_inputs_count_for_every_cached_task() {
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            r#"
+            [workspace]
+            inputs = ["tool.lock", "$TOOL_FLAGS"]
+
+            [task.build]
+            run = "cat a.h > out.txt && echo 'out.txt: a.h' > out.d && echo ran"
+            inputs = ["a.h"]
+            outputs = ["out.txt"]
+            depfile = "out.d"
+            "#,
+        ),
+        ("a.h", "a\n"),
+        ("tool.lock", "v1\n"),
+    ]);
+    assert!(p.run(&["build"]).ok().stdout.contains("ran"));
+    assert!(!p.run(&["build"]).ok().stdout.contains("ran"));
+    // The dep file doesn't list tool.lock, but it still counts.
+    p.write("tool.lock", "v2\n");
+    assert!(p.run(&["build"]).ok().stdout.contains("ran"));
+    assert!(p.run(&["why", "build"]).ok().stdout.contains("cache hit"));
+    let r = Run::from(p.cmd(&["build"]).env("TOOL_FLAGS", "-O3").output().unwrap()).ok();
+    assert!(r.stdout.contains("ran"), "{}", r.all());
+}

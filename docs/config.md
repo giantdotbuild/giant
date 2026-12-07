@@ -16,6 +16,7 @@ giant walks up from the current directory. The root is the nearest `giant.toml` 
 shell = ["bash", "-euo", "pipefail", "-c"]   # default: ["sh", "-eu", "-c"]
 jobs = 8                                     # default: number of CPUs
 discover = ["//tools/discover.star:helm"]     # extra discoverers for `giant init`
+inputs = ["devenv.lock", "$RUSTFLAGS"]      # inputs of every cached task (init adds lock files)
 
 [workspace.cache]
 dir = ".cache/giant"                         # default: $GIANT_CACHE_DIR or ~/.cache/giant
