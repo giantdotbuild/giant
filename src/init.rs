@@ -252,9 +252,10 @@ fn discoverers(configured: &[String], only: &[String]) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Add the tasks not already in a giant.toml, keeping its comments and
-/// layout. Returns the new text and the names added.
+/// Add the tasks not already in a giant.toml, or in its `ignore_discovered`,
+/// keeping its comments and layout. Returns the new text and the names added.
 fn add_tasks(text: &str, tasks: BTreeMap<String, serde_json::Value>) -> Result<(String, Vec<String>)> {
+    let ignored = Config::parse(text)?.ignore_discovered;
     let mut doc: DocumentMut = text.parse()?;
     let table = doc.entry("task").or_insert_with(|| {
         let mut t = toml_edit::Table::new();
@@ -264,7 +265,7 @@ fn add_tasks(text: &str, tasks: BTreeMap<String, serde_json::Value>) -> Result<(
     let table = table.as_table_mut().context("`task` must be a table")?;
     let mut added = Vec::new();
     for (name, entry) in tasks {
-        if table.contains_key(&name) {
+        if table.contains_key(&name) || ignored.iter().any(|i| i == "*" || *i == name) {
             continue;
         }
         let item = match entry {
@@ -325,6 +326,16 @@ mod tests {
         let names: Vec<_> = cfg.task.keys().cloned().collect();
         assert_eq!(names, ["build", "deploy", "quiet"]);
         assert!(text.contains("deploy = \"just deploy\""), "{text}");
+    }
+
+    #[test]
+    fn add_tasks_skips_existing_and_ignored() {
+        let tasks: BTreeMap<_, _> =
+            ["a", "b", "c"].map(|n| (n.to_string(), serde_json::json!(format!("echo {n}")))).into();
+        let (text, added) = add_tasks("ignore_discovered = [\"b\"]\n[task]\na = \"mine\"\n", tasks.clone()).unwrap();
+        assert_eq!(added, ["c"]);
+        assert_eq!(text, "ignore_discovered = [\"b\"]\n[task]\na = \"mine\"\nc = \"echo c\"\n");
+        assert!(add_tasks("ignore_discovered = [\"*\"]\n", tasks).unwrap().1.is_empty());
     }
 
     #[test]

@@ -17,6 +17,9 @@ pub struct Config {
     pub env: BTreeMap<String, String>,
     /// A `.env`-style file loaded into the environment of this package's tasks.
     pub dotenv: Option<String>,
+    /// Tasks `giant init` should not add again (`"*"` for all of them).
+    #[serde(default)]
+    pub ignore_discovered: Vec<String>,
     #[serde(default)]
     pub task: BTreeMap<String, TaskEntry>,
 }
