@@ -739,3 +739,20 @@ fn init_discovers_flake_packages() {
     assert!(!out.stdout.contains("nix-other"), "{}", out.all());
     assert!(p.read("giant.toml").contains(r#"run = [["nix", "build", ".#image"]]"#));
 }
+
+#[test]
+fn arguments_in_outputs() {
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            "[task.build]\nargs = ['profile=dev']\nrun = 'mkdir -p out/{{profile}} && cp src.txt out/{{profile}}/app && echo ran'\ninputs = ['src.txt']\noutputs = ['out/{{profile}}/app']\n",
+        ),
+        ("src.txt", "x\n"),
+    ]);
+    assert!(p.run(&["build"]).ok().stdout.contains("ran"));
+    assert!(p.run(&["build", "release"]).ok().stdout.contains("ran"));
+    // Each profile is its own cache entry, restored to its own path.
+    fs::remove_dir_all(p.root().join("out")).unwrap();
+    assert!(!p.run(&["build", "release"]).ok().stdout.contains("ran"));
+    assert!(p.root().join("out/release/app").exists() && !p.root().join("out/dev").exists());
+}

@@ -114,7 +114,11 @@ impl Job {
             None => None,
             Some(inputs) => {
                 let p = &node.label.pkg;
-                let (inputs, excludes, env_inputs) = split_inputs(inputs, p)?;
+                // `outputs = ["target/{{profile}}/app"]`: arguments work in paths too.
+                let sub = |list: &[String]| -> Result<Vec<String>> {
+                    list.iter().map(|s| args::substitute(s, &bound, &raw, false)).collect()
+                };
+                let (inputs, excludes, env_inputs) = split_inputs(&sub(inputs)?, p)?;
                 let (workspace, ws_excludes, ws_env) = split_inputs(&ws.settings.inputs, "")?;
                 if !ws_excludes.is_empty() {
                     bail!("`[workspace] inputs` can't exclude files with `!`");
@@ -127,8 +131,8 @@ impl Job {
                     workspace,
                     ..Default::default()
                 };
-                for o in &t.outputs {
-                    let o = files::to_workspace_pattern(o, p)?;
+                for o in sub(&t.outputs)? {
+                    let o = files::to_workspace_pattern(&o, p)?;
                     spec.excludes.push(o.clone());
                     spec.outputs.push(o);
                 }

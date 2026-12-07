@@ -112,6 +112,8 @@ A few things to keep in mind:
 
 - The cache is only as good as `inputs`. A task that reads a file it doesn't declare can get a
   stale hit. When unsure, declare a whole directory.
+- Arguments work in `inputs` and `outputs` too: `outputs = ["target/{{profile}}/app"]` keeps
+  each profile's output in its own place, and each is cached separately.
 - `$VARS` in `inputs` add environment variables to the key: `inputs = ["src/**", "$TARGET"]`.
 - Toolchain files belong in `[workspace] inputs` (`devenv.lock`, `flake.lock`,
   `rust-toolchain.toml`), so upgrading the compiler invalidates everything. `giant init` adds

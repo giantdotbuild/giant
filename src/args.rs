@@ -122,7 +122,7 @@ pub fn substitute_step(step: &Step, vars: &[(String, Vec<String>)], raw: &[(&str
     Ok(Step::Argv(out))
 }
 
-fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)], quote: bool) -> Result<String> {
+pub fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)], quote: bool) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
