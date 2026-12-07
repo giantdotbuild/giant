@@ -27,7 +27,8 @@ use starlark::values::list::UnpackList;
 use crate::cache::{ActionResult, Store};
 use crate::config::{Run, TaskConfig};
 use crate::files::{self, Globs, Hasher};
-use crate::label::{self, Label};
+use crate::label::Label;
+use crate::relpath::RelPath;
 
 const PRELUDE: &str = include_str!("rules/prelude.star");
 const PRELUDE_NAME: &str = "@giant//prelude.star";
@@ -122,7 +123,7 @@ pub struct Rules {
 #[derive(ProvidesStaticType)]
 struct Recorder {
     root: PathBuf,
-    pkg: String,
+    pkg: RelPath,
     store: Arc<Store>,
     hasher: Arc<Hasher>,
     reads: RefCell<Vec<Read>>,
@@ -146,8 +147,7 @@ impl Recorder {
     /// or absolute inside the workspace) to workspace-relative.
     fn ws_path(&self, p: &str) -> Result<String> {
         if !p.starts_with("//") && Path::new(p).is_absolute() {
-            let rel = Path::new(p).strip_prefix(&self.root).map_err(|_| anyhow!("{p} is outside the workspace"))?;
-            return Ok(crate::workspace::path_to_rel(rel));
+            return Ok(RelPath::under(&self.root, Path::new(p))?.into());
         }
         files::to_workspace_pattern(p, &self.pkg)
     }
@@ -155,10 +155,10 @@ impl Recorder {
     /// Workspace-relative back to how a rule writes paths: package-relative
     /// inside the package, `//`-prefixed outside it.
     fn rule_path(&self, ws_rel: &str) -> String {
-        if self.pkg.is_empty() {
+        if self.pkg.is_root() {
             return ws_rel.to_string();
         }
-        match ws_rel.strip_prefix(&self.pkg).and_then(|rest| rest.strip_prefix('/')) {
+        match ws_rel.strip_prefix(self.pkg.as_str()).and_then(|rest| rest.strip_prefix('/')) {
             Some(rest) => rest.to_string(),
             None => format!("//{ws_rel}"),
         }
@@ -185,7 +185,7 @@ impl Recorder {
         let inputs = self.ws_paths(inputs)?;
         let key = run_key(&self.root, &self.hasher, cmd, &self.pkg, &inputs, env)?;
         let env = env.to_vec();
-        self.record(Read::Run { key: key.clone(), cmd: cmd.to_vec(), cwd: self.pkg.clone(), inputs, env });
+        self.record(Read::Run { key: key.clone(), cmd: cmd.to_vec(), cwd: self.pkg.to_string(), inputs, env });
         if let Some(stdout) =
             self.store.get_action(&key).and_then(|r| r.log).and_then(|h| self.store.read_blob(&h).ok())
         {
@@ -224,7 +224,7 @@ fn run_key(
     Ok(h.finalize().to_hex().to_string())
 }
 
-fn glob_hash(list: &[String]) -> String {
+fn glob_hash(list: &[RelPath]) -> String {
     files::hash_bytes(list.join("\n").as_bytes())
 }
 
@@ -351,7 +351,7 @@ impl Rules {
     /// Where a rule reference points: (module id, function name). Bare names
     /// are built-in rules; `path.star:name` is a file relative to the package,
     /// or the workspace root with `//`.
-    fn locate(&self, rule: &str, pkg: &str) -> Result<(String, String)> {
+    fn locate(&self, rule: &str, pkg: &RelPath) -> Result<(String, String)> {
         match rule.rsplit_once(':') {
             None => Ok((PRELUDE_NAME.to_string(), rule.to_string())),
             Some((file, name)) => {
@@ -448,12 +448,12 @@ impl Rules {
     pub fn discover(&self, reference: &str) -> Result<Discovered> {
         let (module_id, func) = match reference.split_once(':') {
             None => (PRELUDE_NAME.to_string(), format!("discover_{reference}")),
-            Some(_) => self.locate(reference, "")?,
+            Some(_) => self.locate(reference, &RelPath::default())?,
         };
         let mut sources = Sources::default();
         self.collect_sources(&module_id, &mut sources, &mut Vec::new())?;
         let (value, _) = self
-            .call(&sources, &func, reference, "", serde_json::json!({}))
+            .call(&sources, &func, reference, &RelPath::default(), serde_json::json!({}))
             .with_context(|| format!("running discoverer `{reference}`"))?;
         serde_json::from_value(value)
             .with_context(|| format!("discoverer `{reference}` must return {{package: {{task: entry}}}}"))
@@ -465,13 +465,13 @@ impl Rules {
         sources: &Sources,
         func: &str,
         name: &str,
-        pkg: &str,
+        pkg: &RelPath,
         attrs: serde_json::Value,
     ) -> Result<(serde_json::Value, Vec<Read>)> {
         let globals = globals();
         let rec = Recorder {
             root: self.root.clone(),
-            pkg: pkg.to_string(),
+            pkg: pkg.clone(),
             store: self.store.clone(),
             hasher: self.hasher.clone(),
             reads: RefCell::new(Vec::new()),
@@ -501,7 +501,11 @@ impl Rules {
                     let make = module.get("giant_make_ctx").context("ctx helper")?;
                     let heap = module.heap();
                     let ctx = eval
-                        .eval_function(make, &[heap.alloc(name), heap.alloc(pkg), heap.alloc(attrs.clone())], &[])
+                        .eval_function(
+                            make,
+                            &[heap.alloc(name), heap.alloc(pkg.as_str()), heap.alloc(attrs.clone())],
+                            &[],
+                        )
                         .map_err(star_err)?;
                     eval.eval_function(rule, &[ctx], &[]).map_err(star_err)?.to_json_value()
                 })());
@@ -554,7 +558,7 @@ fn resolve_load(from: &str, target: &str) -> Result<String> {
         return Ok(target.to_string());
     }
     let dir = from.strip_prefix("//").and_then(|f| f.rsplit_once('/')).map_or("", |(d, _)| d);
-    Ok(format!("//{}", label::normalize(&label::join(dir, target))?))
+    Ok(format!("//{}", RelPath::default().join(dir)?.join(target)?))
 }
 
 /// Turn a rule's tasks into configs. The unnamed one is the task itself,
@@ -669,7 +673,7 @@ def copy(ctx):
             ("pkg/src/a.txt", "a"),
             ("pkg/src/b.txt", "b"),
         ]);
-        let label = Label::new("pkg", "copy");
+        let label = Label::new("pkg".into(), "copy");
         let t = f.rules.expand(&label, &task("//rules/copy.star:copy", &[("out", "all.txt")])).unwrap().remove(0).1;
         assert_eq!(t.run.unwrap().steps(), [Step::Shell("cat src/a.txt src/b.txt > all.txt".into())]);
         assert_eq!(t.inputs.unwrap(), ["src/a.txt", "src/b.txt"]);
@@ -682,7 +686,7 @@ def copy(ctx):
     fn memoized_until_a_read_changes() {
         let f =
             fixture(&[("rules/copy.star", RULE), ("rules/helpers.star", "prefix = 'cat'\n"), ("pkg/src/a.txt", "a")]);
-        let label = Label::new("pkg", "copy");
+        let label = Label::new("pkg".into(), "copy");
         let cfg = task("//rules/copy.star:copy", &[("out", "all.txt")]);
         let runs = || fs::read_to_string(f.root.join("runs.log")).unwrap().lines().count();
         f.rules.expand(&label, &cfg).unwrap();
@@ -707,7 +711,7 @@ def copy(ctx):
         let mut cfg = task("//rules/copy.star:copy", &[("out", "o")]);
         cfg.run = Some(Run::Script("custom".into()));
         cfg.deps = vec!["x".into()];
-        let t = f.rules.expand(&Label::new("", "c"), &cfg).unwrap().remove(0).1;
+        let t = f.rules.expand(&Label::new("".into(), "c"), &cfg).unwrap().remove(0).1;
         assert_eq!(t.run.unwrap().steps(), [Step::Shell("custom".into())]);
         assert_eq!(t.deps, ["x"]);
     }
@@ -715,9 +719,9 @@ def copy(ctx):
     #[test]
     fn errors_name_the_rule() {
         let f = fixture(&[("r.star", "def bad(ctx):\n    return task(nope = 1)\n")]);
-        let err = f.rules.expand(&Label::new("", "t"), &task("//r.star:bad", &[])).unwrap_err();
+        let err = f.rules.expand(&Label::new("".into(), "t"), &task("//r.star:bad", &[])).unwrap_err();
         assert!(format!("{err:#}").contains("nope"), "{err:#}");
-        let err = f.rules.expand(&Label::new("", "t"), &task("//r.star:missing", &[])).unwrap_err();
+        let err = f.rules.expand(&Label::new("".into(), "t"), &task("//r.star:missing", &[])).unwrap_err();
         assert!(format!("{err:#}").contains("no function `missing`"), "{err:#}");
     }
 

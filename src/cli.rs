@@ -12,6 +12,7 @@ use crate::job::{Job, LastRun};
 use crate::label::{self, Label, TaskRef};
 use crate::plan::Plan;
 use crate::query;
+use crate::relpath::RelPath;
 use crate::ui::{self, Style, Verbosity};
 use crate::workspace::Workspace;
 
@@ -324,7 +325,7 @@ pub fn main() -> Result<i32> {
 }
 
 /// `giant //svc/api`: a package without a task name lists that package's tasks.
-fn package_only(ws: &Workspace, ctx: &str, words: &[String]) -> Result<Option<String>> {
+fn package_only(ws: &Workspace, ctx: &RelPath, words: &[String]) -> Result<Option<RelPath>> {
     let [word] = words else { return Ok(None) };
     match label::parse_ref(word, ctx) {
         Ok(TaskRef::Exact { pkg, name: None }) if ws.package(&pkg)?.is_some() => Ok(Some(pkg)),
@@ -336,7 +337,7 @@ fn package_only(ws: &Workspace, ctx: &str, words: &[String]) -> Result<Option<St
 /// takes as many words as it accepts; one that doesn't is followed by more
 /// task names, or takes the remaining words as positional arguments if the
 /// next word isn't a task. `--` ends the task list.
-fn parse_requests(ws: &Workspace, ctx: &str, words: &[String]) -> Result<Vec<(Label, Vec<String>)>> {
+fn parse_requests(ws: &Workspace, ctx: &RelPath, words: &[String]) -> Result<Vec<(Label, Vec<String>)>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < words.len() {
@@ -367,11 +368,11 @@ fn parse_requests(ws: &Workspace, ctx: &str, words: &[String]) -> Result<Vec<(La
     Ok(out)
 }
 
-fn resolve(ws: &Workspace, ctx: &str, word: &str) -> Result<Vec<Label>> {
+fn resolve(ws: &Workspace, ctx: &RelPath, word: &str) -> Result<Vec<Label>> {
     ws.resolve(&label::parse_ref(word, ctx)?, ctx, None, true)
 }
 
-fn is_task(ws: &Workspace, ctx: &str, word: &str) -> bool {
+fn is_task(ws: &Workspace, ctx: &RelPath, word: &str) -> bool {
     resolve(ws, ctx, word).is_ok()
 }
 
@@ -502,7 +503,7 @@ fn watch(cli: &Cli, cwd: &Path, words: &[String]) -> Result<i32> {
     }
 }
 
-fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
+fn list(ws: &Workspace, ctx: &RelPath, all: bool) -> Result<i32> {
     let style = Style::detect();
     let pkgs = if all { ws.all_packages()? } else { ws.lookup_packages(ctx)? };
     let rules = ws.rules();
@@ -575,7 +576,7 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
         });
         let others: Vec<(String, String)> = all
             .iter()
-            .filter(|p| p.rel != ctx && !p.rel.is_empty())
+            .filter(|p| p.rel != *ctx && !p.rel.is_root())
             .map(|p| {
                 let names: Vec<&str> = p.listed().map(|(n, _)| n.as_str()).collect();
                 (format!("//{}", p.rel), names.join(" "))
@@ -601,7 +602,7 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn resolve_one(ws: &Workspace, ctx: &str, task: &str) -> Result<Label> {
+fn resolve_one(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<Label> {
     let labels = resolve(ws, ctx, task)?;
     match labels.as_slice() {
         [l] => Ok(l.clone()),
@@ -609,7 +610,7 @@ fn resolve_one(ws: &Workspace, ctx: &str, task: &str) -> Result<Label> {
     }
 }
 
-fn why(ws: &Workspace, ctx: &str, task: &str) -> Result<i32> {
+fn why(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {
     let label = resolve_one(ws, ctx, task)?;
     let plan = Plan::build(ws, &[(label, Vec::new())])?;
     let hasher = ws.hasher();
@@ -659,7 +660,7 @@ fn why(ws: &Workspace, ctx: &str, task: &str) -> Result<i32> {
     Ok(0)
 }
 
-fn log(ws: &Workspace, ctx: &str, task: &str) -> Result<i32> {
+fn log(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {
     let label = resolve_one(ws, ctx, task)?;
     let last = LastRun::load(&ws.state_dir(), &label)
         .with_context(|| format!("{label} has no recorded run (only cached tasks keep logs)"))?;
@@ -734,7 +735,7 @@ fn mib(bytes: u64) -> f64 {
 
 /// `giant deploy --help`: what a task is for, how to call it and what it runs.
 /// `giant deploy -- --help` passes `--help` to the command instead.
-fn task_help(ws: &Workspace, ctx: &str, word: &str) -> Result<i32> {
+fn task_help(ws: &Workspace, ctx: &RelPath, word: &str) -> Result<i32> {
     let label = resolve_one(ws, ctx, word)?;
     let t = ws.task(&label)?;
     let style = Style::detect();

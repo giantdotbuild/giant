@@ -12,6 +12,7 @@ mod job;
 mod label;
 mod plan;
 mod query;
+mod relpath;
 mod rules;
 mod sccache;
 mod serve;

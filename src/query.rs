@@ -10,11 +10,12 @@ use anyhow::{Context, Result, bail};
 use crate::files::Globs;
 use crate::label::{self, Label, TaskRef};
 use crate::plan::Plan;
+use crate::relpath::RelPath;
 use crate::workspace::Workspace;
 use crate::{args, config};
 
 /// Labels for a pattern. `//pkg` without a task name means every task in it.
-fn targets(ws: &Workspace, ctx: &str, s: &str) -> Result<Vec<Label>> {
+fn targets(ws: &Workspace, ctx: &RelPath, s: &str) -> Result<Vec<Label>> {
     match label::parse_ref(s, ctx)? {
         TaskRef::Exact { pkg, name: None } => {
             let p = ws.package(&pkg)?.with_context(|| format!("no package `//{pkg}`"))?;
@@ -37,7 +38,7 @@ fn requests(labels: &[Label]) -> Vec<(Label, Vec<String>)> {
 }
 
 /// Evaluate `deps(expr)`, `rdeps(expr)` or a task pattern.
-pub fn eval(ws: &Workspace, ctx: &str, expr: &str) -> Result<BTreeSet<Label>> {
+pub fn eval(ws: &Workspace, ctx: &RelPath, expr: &str) -> Result<BTreeSet<Label>> {
     let expr = expr.trim();
     let call = |name: &str| {
         expr.strip_prefix(name).and_then(|r| r.trim_start().strip_prefix('(')).and_then(|r| r.strip_suffix(')'))
@@ -65,7 +66,7 @@ pub fn eval(ws: &Workspace, ctx: &str, expr: &str) -> Result<BTreeSet<Label>> {
     Ok(targets(ws, ctx, expr)?.into_iter().collect())
 }
 
-pub fn graph(ws: &Workspace, ctx: &str, tasks: &[String], format: &str) -> Result<String> {
+pub fn graph(ws: &Workspace, ctx: &RelPath, tasks: &[String], format: &str) -> Result<String> {
     let labels = if tasks.is_empty() {
         all_labels(ws)?
     } else {
@@ -133,7 +134,7 @@ fn tree(
 }
 
 /// Files changed between `since` and the working copy, workspace-relative.
-fn changed_files(root: &Path, since: &str) -> Result<Vec<String>> {
+fn changed_files(root: &Path, since: &str) -> Result<Vec<RelPath>> {
     let in_repo = |vcs: &str| root.ancestors().any(|d| d.join(vcs).exists());
     let lines = if in_repo(".jj") {
         run_lines(root, "jj", &["diff", "--name-only", "--from", since, "--to", "@"])?
@@ -144,7 +145,7 @@ fn changed_files(root: &Path, since: &str) -> Result<Vec<String>> {
     } else {
         anyhow::bail!("`affected` needs a jj or git repository to find changed files");
     };
-    Ok(lines.iter().filter(|l| !l.is_empty()).filter_map(|l| label::normalize(l).ok()).collect())
+    Ok(lines.iter().filter(|l| !l.is_empty()).filter_map(|l| RelPath::default().join(l).ok()).collect())
 }
 
 fn run_lines(dir: &Path, prog: &str, args: &[&str]) -> Result<Vec<String>> {
@@ -164,13 +165,12 @@ pub fn affected(ws: &Workspace, since: &str, names: &[String]) -> Result<Vec<Lab
 /// them. Tasks without declared inputs count every file in their package.
 /// A changed `giant.toml` or `dotenv` file affects all tasks in its package;
 /// the root ones, whose env reaches every task, affect everything.
-pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Result<Vec<Label>> {
+pub fn affected_by(ws: &Workspace, changed: &[RelPath], names: &[String]) -> Result<Vec<Label>> {
     let all = ws.all_packages()?;
-    let pkgs: Vec<String> = all.iter().map(|p| p.rel.clone()).collect();
     let config_changed: BTreeSet<&str> = all
         .iter()
         .filter(|p| {
-            let files = [Some(label::join(&p.rel, config::FILE_NAME)), p.dotenv.clone()];
+            let files = [p.rel.join(config::FILE_NAME).ok(), p.dotenv.clone()];
             files.into_iter().flatten().any(|f| changed.contains(&f))
         })
         .map(|p| p.rel.as_str())
@@ -178,17 +178,17 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
     if config_changed.contains("") {
         return Ok(filter_names(all_labels(ws)?, names));
     }
-    let owner = |f: &str| pkgs.iter().filter(|p| label::is_under(f, p)).max_by_key(|p| p.len()).cloned();
-    let owners: Vec<Option<String>> = changed.iter().map(|f| owner(f)).collect();
+    let owner = |f: &RelPath| all.iter().map(|p| &p.rel).filter(|p| f.is_under(p)).max_by_key(|p| p.len());
+    let owners: Vec<Option<&RelPath>> = changed.iter().map(owner).collect();
     // A changed `[workspace] inputs` file changes the key of every cached task.
-    let (ws_inputs, _, _) = crate::job::split_inputs(&ws.settings.inputs, "")?;
+    let (ws_inputs, _, _) = crate::job::split_inputs(&ws.settings.inputs, &RelPath::default())?;
     let ws_globs = Globs::new(&ws_inputs, &[])?;
     let ws_changed = changed.iter().any(|f| ws_globs.is_match(f));
 
     let plan = Plan::build(ws, &requests(&all_labels(ws)?))?;
     let mut hit = vec![false; plan.nodes.len()];
     for (i, n) in plan.nodes.iter().enumerate() {
-        let pkg = n.label.pkg.as_str();
+        let pkg = &n.label.pkg;
         hit[i] = match &n.task.inputs {
             Some(inputs) => {
                 // An argument can take any value, so it matches any path segment.
@@ -198,8 +198,8 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
                 let globs = Globs::new(&inc, &exc)?;
                 ws_changed || changed.iter().any(|f| globs.is_match(f))
             }
-            None => owners.iter().any(|o| o.as_deref() == Some(pkg)),
-        } || config_changed.contains(pkg);
+            None => owners.contains(&Some(pkg)),
+        } || config_changed.contains(pkg.as_str());
     }
     // Nodes are in dependency order, so one pass propagates to dependents.
     for i in 0..plan.nodes.len() {
@@ -251,20 +251,23 @@ mod tests {
     #[test]
     fn deps_and_rdeps() {
         let (_t, ws) = repo();
-        assert_eq!(names(eval(&ws, "", "deps(//svc/api:build)").unwrap()), ["libs/auth:build", "svc/api:build"]);
         assert_eq!(
-            names(eval(&ws, "", "rdeps(//libs/auth:build)").unwrap()),
+            names(eval(&ws, &"".into(), "deps(//svc/api:build)").unwrap()),
+            ["libs/auth:build", "svc/api:build"]
+        );
+        assert_eq!(
+            names(eval(&ws, &"".into(), "rdeps(//libs/auth:build)").unwrap()),
             ["libs/auth:build", "libs/auth:test", "svc/api:build"]
         );
-        assert_eq!(names(eval(&ws, "", "//svc/api").unwrap()), ["svc/api:build", "svc/api:test"]);
-        assert!(eval(&ws, "", "nope(x)").is_err());
+        assert_eq!(names(eval(&ws, &"".into(), "//svc/api").unwrap()), ["svc/api:build", "svc/api:test"]);
+        assert!(eval(&ws, &"".into(), "nope(x)").is_err());
     }
 
     #[test]
     fn affected_follows_inputs_and_ownership() {
         let (_t, ws) = repo();
         let a = |files: &[&str]| {
-            names(affected_by(&ws, &files.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]).unwrap())
+            names(affected_by(&ws, &files.iter().map(|&s| s.into()).collect::<Vec<_>>(), &[]).unwrap())
         };
         assert_eq!(a(&["libs/auth/src/lib.rs"]), ["libs/auth:build", "libs/auth:test", "svc/api:build"]);
         // Not an input of build, but test has no inputs and owns the package.
@@ -293,7 +296,7 @@ mod tests {
             ("p/giant.toml", "dotenv = '../p.env'\n[task.t]\nrun = 't'\ninputs = ['t.txt']\n"),
             ("p.env", "B=1\n"),
         ]);
-        let a = |f: &str| names(affected_by(&ws, &[f.to_string()], &[]).unwrap());
+        let a = |f: &str| names(affected_by(&ws, &[f.into()], &[]).unwrap());
         assert_eq!(a("p.env"), ["p:t"]);
         assert_eq!(a(".env"), ["r", "p:t"]);
     }
@@ -301,11 +304,11 @@ mod tests {
     #[test]
     fn graph_formats() {
         let (_t, ws) = repo();
-        let t = graph(&ws, "", &["//svc/api:build".into()], "tree").unwrap();
+        let t = graph(&ws, &"".into(), &["//svc/api:build".into()], "tree").unwrap();
         assert_eq!(t, "svc/api:build\n└── libs/auth:build\n");
-        let d = graph(&ws, "", &["//svc/api:build".into()], "dot").unwrap();
+        let d = graph(&ws, &"".into(), &["//svc/api:build".into()], "dot").unwrap();
         assert!(d.contains("n1 -> n0;"), "{d}");
-        let m = graph(&ws, "", &["//svc/api:build".into()], "mermaid").unwrap();
+        let m = graph(&ws, &"".into(), &["//svc/api:build".into()], "mermaid").unwrap();
         assert!(m.contains("n1 --> n0"), "{m}");
     }
 }

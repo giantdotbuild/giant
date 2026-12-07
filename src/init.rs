@@ -10,6 +10,7 @@ use toml_edit::DocumentMut;
 
 use crate::config::{Config, FILE_NAME};
 use crate::label;
+use crate::relpath::RelPath;
 use crate::rules::{BUILTIN_DISCOVERERS, Discovered};
 use crate::workspace::{Workspace, is_vcs_root};
 
@@ -209,8 +210,8 @@ pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
     // Work out every file first, so a bad one leaves nothing half-written.
     let mut writes = Vec::new();
     for (pkg, tasks) in found {
-        let pkg = label::normalize(&pkg)?;
-        let file = ws.root.join(&pkg).join(FILE_NAME);
+        let pkg = RelPath::default().join(&pkg)?;
+        let file = pkg.abs(&ws.root).join(FILE_NAME);
         let context = || format!("adding tasks to {}", file.display());
         let text = read_or_empty(&file).with_context(context)?;
         let (doc, added) = add_tasks(&text, tasks).with_context(context)?;

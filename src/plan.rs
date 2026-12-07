@@ -144,7 +144,7 @@ mod tests {
             "giant.toml",
             "[workspace]\n[task]\ngen = 'g'\n[task.a]\nrun='a'\ndeps=['gen']\n[task.b]\nrun='b'\ndeps=['gen', ':a']\n",
         )]);
-        let plan = Plan::build(&ws, &[(Label::new("", "b"), vec![])]).unwrap();
+        let plan = Plan::build(&ws, &[(Label::new("".into(), "b"), vec![])]).unwrap();
         assert_eq!(plan.nodes.len(), 3);
         let names: Vec<_> = plan.nodes.iter().map(|n| n.label.name.as_str()).collect();
         assert_eq!(names, ["gen", "a", "b"]);
@@ -157,21 +157,21 @@ mod tests {
             ("giant.toml", "[workspace]\n[task.build]\nrun='x'\ndeps=['//lib']\n"),
             ("lib/giant.toml", "[task]\nbuild = 'y'\n"),
         ]);
-        let plan = Plan::build(&ws, &[(Label::new("", "build"), vec![])]).unwrap();
-        assert_eq!(plan.nodes[0].label, Label::new("lib", "build"));
+        let plan = Plan::build(&ws, &[(Label::new("".into(), "build"), vec![])]).unwrap();
+        assert_eq!(plan.nodes[0].label, Label::new("lib".into(), "build"));
     }
 
     #[test]
     fn dep_with_args() {
         let (_t, ws) = ws(&[("giant.toml", "[task]\nm = 'x'\n[task.a]\nrun='a'\ndeps=['m up \"two words\"']\n")]);
-        let plan = Plan::build(&ws, &[(Label::new("", "a"), vec![])]).unwrap();
+        let plan = Plan::build(&ws, &[(Label::new("".into(), "a"), vec![])]).unwrap();
         assert_eq!(plan.nodes[0].args, vec!["up", "two words"]);
     }
 
     #[test]
     fn cycle_is_reported() {
         let (_t, ws) = ws(&[("giant.toml", "[task.a]\nrun='a'\ndeps=['b']\n[task.b]\nrun='b'\ndeps=['a']\n")]);
-        let err = Plan::build(&ws, &[(Label::new("", "a"), vec![])]).err().unwrap().to_string();
+        let err = Plan::build(&ws, &[(Label::new("".into(), "a"), vec![])]).err().unwrap().to_string();
         assert_eq!(err, "dependency cycle: a -> b -> a");
     }
 
@@ -179,7 +179,7 @@ mod tests {
     fn cli_order_is_kept_unless_it_contradicts_deps() {
         let (_t, ws) = ws(&[("giant.toml", "[task]\nclean='c'\nbuild='b'\n[task.test]\nrun='t'\ndeps=['build']\n")]);
         let req = |names: &[&str]| -> Vec<(Label, Vec<String>)> {
-            names.iter().map(|n| (Label::new("", *n), vec![])).collect()
+            names.iter().map(|n| (Label::new("".into(), *n), vec![])).collect()
         };
         let plan = Plan::build(&ws, &req(&["clean", "build"])).unwrap();
         assert_eq!(plan.nodes[1].after, vec![0]);

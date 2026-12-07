@@ -15,6 +15,7 @@ use crate::events::{Bus, Event, Status};
 use crate::files::{self, Globs, Hasher};
 use crate::job::{Job, LastRun};
 use crate::plan::Plan;
+use crate::relpath::RelPath;
 use crate::signals::{self, interrupted};
 
 #[derive(Debug, Clone)]
@@ -344,23 +345,19 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
 /// every input of a kind it doesn't list. A Rust `.d` names `.rs` files, so
 /// `Cargo.toml` and `.cargo/config.toml` always count. A dep file may narrow
 /// the inputs, never extend them.
-fn read_depfile(root: &Path, cwd: &str, depfile: &str, inputs: &BTreeMap<String, String>) -> Result<BTreeSet<String>> {
+fn read_depfile(
+    root: &Path,
+    cwd: &RelPath,
+    depfile: &str,
+    inputs: &BTreeMap<RelPath, String>,
+) -> Result<BTreeSet<RelPath>> {
     let path = root.join(depfile);
     let text = std::fs::read_to_string(&path).with_context(|| format!("reading dep file {}", path.display()))?;
     let mut read = BTreeSet::new();
     for dep in files::parse_depfile(&text)? {
         let p = Path::new(&dep);
-        let rel = if p.is_absolute() {
-            match p.strip_prefix(root) {
-                Ok(r) => crate::workspace::path_to_rel(r),
-                Err(_) => continue,
-            }
-        } else {
-            match crate::label::normalize(&crate::label::join(cwd, &dep)) {
-                Ok(r) => r,
-                Err(_) => continue,
-            }
-        };
+        let rel = if p.is_absolute() { RelPath::under(root, p) } else { cwd.join(&dep) };
+        let Ok(rel) = rel else { continue };
         if inputs.contains_key(&rel) {
             read.insert(rel);
         }
@@ -376,9 +373,9 @@ fn read_depfile(root: &Path, cwd: &str, depfile: &str, inputs: &BTreeMap<String,
 /// (left over from an earlier run). Returns how many files changed.
 fn restore(ctx: &Ctx, job: &Job, patterns: &[String], result: &ActionResult) -> Result<usize> {
     let mut restored = 0;
-    let keep: BTreeSet<&str> = result.outputs.iter().map(|o| o.path.as_str()).collect();
+    let keep: BTreeSet<&RelPath> = result.outputs.iter().map(|o| &o.path).collect();
     for path in Globs::new(patterns, &[])?.walk(&job.root, false)? {
-        if !keep.contains(path.as_str()) {
+        if !keep.contains(&path) {
             std::fs::remove_file(job.root.join(&path))?;
             restored += 1;
         }
@@ -494,8 +491,8 @@ mod tests {
     fn depfiles_narrow_only_the_kinds_they_list() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("x.d"), "out: src/a.rs\n").unwrap();
-        let inputs = ["src/a.rs", "src/b.rs", "Cargo.toml"].map(|p| (p.to_string(), String::new())).into();
-        let read = read_depfile(tmp.path(), "", "x.d", &inputs).unwrap();
-        assert_eq!(read, ["Cargo.toml", "src/a.rs"].map(String::from).into());
+        let inputs = ["src/a.rs", "src/b.rs", "Cargo.toml"].map(|p| (p.into(), String::new())).into();
+        let read = read_depfile(tmp.path(), &"".into(), "x.d", &inputs).unwrap();
+        assert_eq!(read, ["Cargo.toml", "src/a.rs"].map(RelPath::from).into());
     }
 }

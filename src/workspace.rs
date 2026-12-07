@@ -12,15 +12,16 @@ use anyhow::{Context, Result, bail};
 use crate::cache::Store;
 use crate::config::{self, Config, TaskConfig, WorkspaceConfig};
 use crate::files::{self, Hasher};
-use crate::label::{self, Label, TaskRef};
+use crate::label::{Label, TaskRef};
+use crate::relpath::RelPath;
 use crate::rules::Rules;
 
 pub struct Package {
-    pub rel: String,
+    pub rel: RelPath,
     pub dir: PathBuf,
     pub env: BTreeMap<String, String>,
     /// Workspace-relative path of the `dotenv` file, if any.
-    pub dotenv: Option<String>,
+    pub dotenv: Option<RelPath>,
     pub tasks: BTreeMap<String, Rc<TaskConfig>>,
     aliases: HashMap<String, String>,
 }
@@ -49,8 +50,8 @@ impl Package {
 pub struct Workspace {
     pub root: PathBuf,
     pub settings: WorkspaceConfig,
-    packages: RefCell<HashMap<String, Option<Rc<Package>>>>,
-    scanned: RefCell<Option<Vec<String>>>,
+    packages: RefCell<HashMap<RelPath, Option<Rc<Package>>>>,
+    scanned: RefCell<Option<Vec<RelPath>>>,
     expanded: RefCell<HashMap<Label, Rc<TaskConfig>>>,
     store: OnceCell<Arc<Store>>,
     hasher: OnceCell<Arc<Hasher>>,
@@ -89,8 +90,8 @@ impl Workspace {
 
     fn from_root(root: PathBuf, mut cfg: Config) -> Result<Workspace> {
         let ws = Workspace { root, settings: cfg.workspace.take().unwrap_or_default(), ..Default::default() };
-        let pkg = ws.build_package(String::new(), cfg)?;
-        ws.packages.borrow_mut().insert(String::new(), Some(Rc::new(pkg)));
+        let pkg = ws.build_package(RelPath::default(), cfg)?;
+        ws.packages.borrow_mut().insert(RelPath::default(), Some(Rc::new(pkg)));
         Ok(ws)
     }
 
@@ -152,41 +153,40 @@ impl Workspace {
     }
 
     pub fn root_package(&self) -> Rc<Package> {
-        self.package("").ok().flatten().expect("root package is loaded at startup")
+        self.package(&RelPath::default()).ok().flatten().expect("root package is loaded at startup")
     }
 
     /// Where a bare task name is looked up from `ctx`: its package, then the root.
-    pub fn lookup_packages(&self, ctx: &str) -> Result<Vec<Rc<Package>>> {
+    pub fn lookup_packages(&self, ctx: &RelPath) -> Result<Vec<Rc<Package>>> {
         let pkg = self.package(ctx)?;
-        Ok(pkg.into_iter().chain((!ctx.is_empty()).then(|| self.root_package())).collect())
+        Ok(pkg.into_iter().chain((!ctx.is_root()).then(|| self.root_package())).collect())
     }
 
     /// The package with workspace-relative path `rel`, if it has a `giant.toml`.
-    pub fn package(&self, rel: &str) -> Result<Option<Rc<Package>>> {
+    pub fn package(&self, rel: &RelPath) -> Result<Option<Rc<Package>>> {
         if let Some(p) = self.packages.borrow().get(rel) {
             return Ok(p.clone());
         }
-        let file = self.root.join(rel).join(config::FILE_NAME);
+        let file = rel.abs(&self.root).join(config::FILE_NAME);
         let pkg = if file.is_file() {
             let cfg = Config::load(&file)?;
             if cfg.workspace.is_some() {
                 bail!("{}: `[workspace]` is only allowed in the root giant.toml", file.display());
             }
-            Some(Rc::new(self.build_package(rel.to_string(), cfg)?))
+            Some(Rc::new(self.build_package(rel.clone(), cfg)?))
         } else {
             None
         };
-        self.packages.borrow_mut().insert(rel.to_string(), pkg.clone());
+        self.packages.borrow_mut().insert(rel.clone(), pkg.clone());
         Ok(pkg)
     }
 
-    fn build_package(&self, rel: String, cfg: Config) -> Result<Package> {
-        let dir = self.root.join(&rel);
+    fn build_package(&self, rel: RelPath, cfg: Config) -> Result<Package> {
+        let dir = rel.abs(&self.root);
         let mut env = BTreeMap::new();
-        let dotenv =
-            cfg.dotenv.as_deref().map(|d| crate::label::normalize(&crate::label::join(&rel, d))).transpose()?;
-        if let Some(dotenv) = &cfg.dotenv {
-            let path = dir.join(dotenv);
+        let dotenv = cfg.dotenv.as_deref().map(|d| rel.join(d)).transpose()?;
+        if let Some(dotenv) = &dotenv {
+            let path = dotenv.abs(&self.root);
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             env.extend(parse_dotenv(&text));
         }
@@ -209,17 +209,15 @@ impl Workspace {
     }
 
     /// The package containing `cwd`: the nearest ancestor with a `giant.toml`.
-    pub fn context_package(&self, cwd: &Path) -> Result<String> {
-        let rel = cwd.strip_prefix(&self.root).unwrap_or(Path::new(""));
-        let mut rel = path_to_rel(rel);
+    pub fn context_package(&self, cwd: &Path) -> Result<RelPath> {
+        let mut rel = RelPath::under(&self.root, cwd).unwrap_or_default();
         loop {
             if self.package(&rel)?.is_some() {
                 return Ok(rel);
             }
-            match rel.rfind('/') {
-                Some(i) => rel.truncate(i),
-                None if rel.is_empty() => return Ok(rel),
-                None => rel.clear(),
+            match rel.parent() {
+                Some(p) => rel = p,
+                None => return Ok(rel),
             }
         }
     }
@@ -244,7 +242,7 @@ impl Workspace {
                 let entry = entry?;
                 if entry.file_name() == config::FILE_NAME && entry.file_type().is_some_and(|t| t.is_file()) {
                     let dir = entry.path().parent().unwrap_or(&self.root);
-                    rels.push(path_to_rel(dir.strip_prefix(&self.root).unwrap_or(Path::new(""))));
+                    rels.push(RelPath::under(&self.root, dir)?);
                 }
             }
             rels.sort();
@@ -283,7 +281,7 @@ impl Workspace {
     pub fn resolve(
         &self,
         r: &TaskRef,
-        ctx: &str,
+        ctx: &RelPath,
         default_name: Option<&str>,
         fallback_root: bool,
     ) -> Result<Vec<Label>> {
@@ -291,19 +289,19 @@ impl Workspace {
             TaskRef::Name(name) => {
                 let pkg = self.package(ctx)?.with_context(|| format!("no package `//{ctx}`"))?;
                 if let Some(n) = pkg.task(name) {
-                    return Ok(vec![Label::new(ctx, n)]);
+                    return Ok(vec![Label::new(ctx.clone(), n)]);
                 }
                 if fallback_root
-                    && !ctx.is_empty()
+                    && !ctx.is_root()
                     && let Some(n) = self.root_package().task(name)
                 {
-                    return Ok(vec![Label::new("", n)]);
+                    return Ok(vec![Label::new(RelPath::default(), n)]);
                 }
                 bail!("{}", unknown_task(name, &pkg))
             }
             TaskRef::Exact { pkg, name } => {
                 let p = self.package(pkg)?.with_context(|| {
-                    format!("no package `//{pkg}` (no {} in {})", config::FILE_NAME, self.root.join(pkg).display())
+                    format!("no package `//{pkg}` (no {} in {})", config::FILE_NAME, pkg.abs(&self.root).display())
                 })?;
                 let Some(name) = name.as_deref().or(default_name) else {
                     bail!("`//{pkg}` needs a task name, e.g. `//{pkg}:build`");
@@ -317,7 +315,7 @@ impl Workspace {
                 let labels: Vec<Label> = self
                     .all_packages()?
                     .iter()
-                    .filter(|p| label::is_under(&p.rel, pkg))
+                    .filter(|p| p.rel.is_under(pkg))
                     .filter_map(|p| p.task(name).map(|n| Label::new(p.rel.clone(), n)))
                     .collect();
                 if labels.is_empty() {
@@ -331,10 +329,6 @@ impl Workspace {
 
 pub fn is_vcs_root(dir: &Path) -> bool {
     dir.join(".git").exists() || dir.join(".jj").exists()
-}
-
-pub fn path_to_rel(p: &Path) -> String {
-    p.components().filter_map(|c| c.as_os_str().to_str()).collect::<Vec<_>>().join("/")
 }
 
 fn unknown_task(name: &str, pkg: &Package) -> String {
@@ -419,10 +413,14 @@ mod tests {
         assert_eq!(ws.context_package(&root.join("svc/api/src")).unwrap(), "svc/api");
         assert_eq!(ws.context_package(&root.join("svc")).unwrap(), "");
 
-        let r = |s: &str, ctx: &str| ws.resolve(&label::parse_ref(s, ctx).unwrap(), ctx, None, true);
-        assert_eq!(r("build", "svc/api").unwrap(), vec![Label::new("svc/api", "build")]);
-        assert_eq!(r("hello", "svc/api").unwrap(), vec![Label::new("", "hello")]);
-        assert_eq!(r("//...:test", "").unwrap(), vec![Label::new("libs/auth", "test"), Label::new("svc/api", "test")]);
+        let r =
+            |s: &str, ctx: &str| ws.resolve(&crate::label::parse_ref(s, &ctx.into()).unwrap(), &ctx.into(), None, true);
+        assert_eq!(r("build", "svc/api").unwrap(), vec![Label::new("svc/api".into(), "build")]);
+        assert_eq!(r("hello", "svc/api").unwrap(), vec![Label::new("".into(), "hello")]);
+        assert_eq!(
+            r("//...:test", "").unwrap(),
+            vec![Label::new("libs/auth".into(), "test"), Label::new("svc/api".into(), "test")]
+        );
         let err = r("buld", "svc/api").unwrap_err().to_string();
         assert!(err.contains("did you mean `build`"), "{err}");
         assert!(r("//nope:x", "").is_err());
@@ -450,8 +448,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write(tmp.path(), "giant.toml", "[task.build]\nrun = 'x'\naliases = ['b']\n");
         let ws = Workspace::discover(tmp.path()).unwrap();
-        let labels = ws.resolve(&TaskRef::Name("b".into()), "", None, false).unwrap();
-        assert_eq!(labels, vec![Label::new("", "build")]);
+        let labels = ws.resolve(&TaskRef::Name("b".into()), &"".into(), None, false).unwrap();
+        assert_eq!(labels, vec![Label::new("".into(), "build")]);
     }
 
     #[test]

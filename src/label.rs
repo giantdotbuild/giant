@@ -7,15 +7,17 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 
+use crate::relpath::RelPath;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 pub struct Label {
-    pub pkg: String,
+    pub pkg: RelPath,
     pub name: String,
 }
 
 impl Label {
-    pub fn new(pkg: impl Into<String>, name: impl Into<String>) -> Self {
-        Label { pkg: pkg.into(), name: name.into() }
+    pub fn new(pkg: RelPath, name: impl Into<String>) -> Self {
+        Label { pkg, name: name.into() }
     }
 
     /// Short form for humans: `build` for root tasks, `svc/api:build` otherwise.
@@ -38,14 +40,14 @@ pub enum TaskRef {
     Name(String),
     /// `:build`, `//pkg:build`, `pkg:build`, `../lib:build`: a specific package.
     /// `name` is `None` for `//pkg`, meaning "the task with the same name".
-    Exact { pkg: String, name: Option<String> },
+    Exact { pkg: RelPath, name: Option<String> },
     /// `//pkg/...:test`: every package under `pkg` that has the task.
-    Recursive { pkg: String, name: String },
+    Recursive { pkg: RelPath, name: String },
 }
 
 /// Parse a task reference relative to `ctx_pkg` (the package it appears in, or
 /// the package containing the working directory for CLI input).
-pub fn parse_ref(s: &str, ctx_pkg: &str) -> Result<TaskRef> {
+pub fn parse_ref(s: &str, ctx_pkg: &RelPath) -> Result<TaskRef> {
     if s.is_empty() {
         bail!("empty task reference");
     }
@@ -71,43 +73,13 @@ pub fn parse_ref(s: &str, ctx_pkg: &str) -> Result<TaskRef> {
     } else {
         (rest, false)
     };
-    let pkg = if abs { normalize(rest)? } else { normalize(&join(ctx_pkg, rest))? };
+    let pkg = if abs { RelPath::default().join(rest)? } else { ctx_pkg.join(rest)? };
 
     if recursive {
         let Some(name) = name else { bail!("`{s}` needs a task name, e.g. `{s}:test`") };
         return Ok(TaskRef::Recursive { pkg, name: name.to_string() });
     }
     Ok(TaskRef::Exact { pkg, name: name.map(str::to_string) })
-}
-
-pub fn join(base: &str, rel: &str) -> String {
-    match (base.is_empty(), rel.is_empty()) {
-        (true, _) => rel.to_string(),
-        (_, true) => base.to_string(),
-        _ => format!("{base}/{rel}"),
-    }
-}
-
-/// Normalize a workspace-relative path: drop `.` and empty segments, resolve `..`.
-pub fn normalize(p: &str) -> Result<String> {
-    let mut out: Vec<&str> = Vec::new();
-    for seg in p.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                if out.pop().is_none() {
-                    bail!("path `{p}` escapes the workspace root");
-                }
-            }
-            s => out.push(s),
-        }
-    }
-    Ok(out.join("/"))
-}
-
-/// Is `pkg` equal to or nested under `parent`?
-pub fn is_under(pkg: &str, parent: &str) -> bool {
-    parent.is_empty() || pkg == parent || pkg.strip_prefix(parent).is_some_and(|r| r.starts_with('/'))
 }
 
 #[cfg(test)]
@@ -120,65 +92,60 @@ mod tests {
 
     #[test]
     fn bare_name() {
-        assert_eq!(parse_ref("build", "svc").unwrap(), TaskRef::Name("build".into()));
+        assert_eq!(parse_ref("build", &"svc".into()).unwrap(), TaskRef::Name("build".into()));
     }
 
     #[test]
     fn colon_is_context_package() {
-        assert_eq!(parse_ref(":build", "svc/api").unwrap(), exact("svc/api", Some("build")));
+        assert_eq!(parse_ref(":build", &"svc/api".into()).unwrap(), exact("svc/api", Some("build")));
     }
 
     #[test]
     fn absolute() {
-        assert_eq!(parse_ref("//libs/auth:build", "svc").unwrap(), exact("libs/auth", Some("build")));
-        assert_eq!(parse_ref("//:build", "svc").unwrap(), exact("", Some("build")));
-        assert_eq!(parse_ref("//libs/auth", "svc").unwrap(), exact("libs/auth", None));
+        assert_eq!(parse_ref("//libs/auth:build", &"svc".into()).unwrap(), exact("libs/auth", Some("build")));
+        assert_eq!(parse_ref("//:build", &"svc".into()).unwrap(), exact("", Some("build")));
+        assert_eq!(parse_ref("//libs/auth", &"svc".into()).unwrap(), exact("libs/auth", None));
     }
 
     #[test]
     fn relative() {
-        assert_eq!(parse_ref("api:build", "svc").unwrap(), exact("svc/api", Some("build")));
-        assert_eq!(parse_ref("../lib:build", "svc/api").unwrap(), exact("svc/lib", Some("build")));
-        assert_eq!(parse_ref("./x", "svc").unwrap(), exact("svc/x", None));
+        assert_eq!(parse_ref("api:build", &"svc".into()).unwrap(), exact("svc/api", Some("build")));
+        assert_eq!(parse_ref("../lib:build", &"svc/api".into()).unwrap(), exact("svc/lib", Some("build")));
+        assert_eq!(parse_ref("./x", &"svc".into()).unwrap(), exact("svc/x", None));
     }
 
     #[test]
     fn recursive() {
-        assert_eq!(parse_ref("//...:test", "svc").unwrap(), TaskRef::Recursive { pkg: "".into(), name: "test".into() });
         assert_eq!(
-            parse_ref("//svc/...:test", "").unwrap(),
+            parse_ref("//...:test", &"svc".into()).unwrap(),
+            TaskRef::Recursive { pkg: "".into(), name: "test".into() }
+        );
+        assert_eq!(
+            parse_ref("//svc/...:test", &"".into()).unwrap(),
             TaskRef::Recursive { pkg: "svc".into(), name: "test".into() }
         );
         assert_eq!(
-            parse_ref("...:test", "svc").unwrap(),
+            parse_ref("...:test", &"svc".into()).unwrap(),
             TaskRef::Recursive { pkg: "svc".into(), name: "test".into() }
         );
-        assert!(parse_ref("//svc/...", "").is_err());
+        assert!(parse_ref("//svc/...", &"".into()).is_err());
     }
 
     #[test]
     fn escaping_root_fails() {
-        assert!(parse_ref("../x:build", "").is_err());
+        assert!(parse_ref("../x:build", &"".into()).is_err());
     }
 
     #[test]
     fn bad_names() {
-        assert!(parse_ref("//a:", "").is_err());
-        assert!(parse_ref("//a:b c", "").is_err());
-    }
-
-    #[test]
-    fn under() {
-        assert!(is_under("svc/api", "svc"));
-        assert!(is_under("svc", "svc"));
-        assert!(!is_under("svcx", "svc"));
-        assert!(is_under("anything", ""));
+        assert!(parse_ref("//a:", &"".into()).is_err());
+        assert!(parse_ref("//a:b c", &"".into()).is_err());
     }
 
     #[test]
     fn display() {
-        assert_eq!(Label::new("", "build").to_string(), "//:build");
-        assert_eq!(Label::new("a/b", "t").short(), "a/b:t");
-        assert_eq!(Label::new("", "t").short(), "t");
+        assert_eq!(Label::new("".into(), "build").to_string(), "//:build");
+        assert_eq!(Label::new("a/b".into(), "t").short(), "a/b:t");
+        assert_eq!(Label::new("".into(), "t").short(), "t");
     }
 }

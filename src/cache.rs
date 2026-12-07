@@ -18,11 +18,11 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::files::{self, write_atomic};
+use crate::relpath::RelPath;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct OutputFile {
-    /// Workspace-relative.
-    pub path: String,
+    pub path: RelPath,
     pub hash: String,
     pub size: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -55,20 +55,17 @@ impl ActionResult {
     }
 
     /// Entries can come from a shared remote, so none may point outside the
-    /// workspace or the store: output paths relative and normalized, hashes hex,
-    /// links pointing inside the workspace, and no output under a link.
+    /// workspace or the store. Output paths are checked as they're parsed; this
+    /// adds hex hashes, links pointing inside the workspace, and no output under
+    /// a link.
     fn is_safe(&self) -> bool {
         let hex = |h: &str| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        let links: Vec<String> =
-            self.outputs.iter().filter(|o| o.link.is_some()).map(|o| format!("{}/", o.path)).collect();
+        let links: Vec<&RelPath> = self.outputs.iter().filter(|o| o.link.is_some()).map(|o| &o.path).collect();
         self.outputs.iter().all(|o| {
-            let dir = o.path.rsplit_once('/').map_or("", |(d, _)| d);
             hex(&o.hash)
-                && crate::label::normalize(&o.path).is_ok_and(|n| !n.is_empty() && n == o.path)
-                && o.link
-                    .as_ref()
-                    .is_none_or(|t| !t.starts_with('/') && crate::label::normalize(&crate::label::join(dir, t)).is_ok())
-                && !links.iter().any(|l| o.path.starts_with(l.as_str()))
+                && !o.path.is_root()
+                && o.link.as_ref().is_none_or(|t| o.path.parent().unwrap_or_default().join(t).is_ok())
+                && !links.iter().any(|l| o.path != **l && o.path.is_under(l))
         }) && self.log.iter().all(|h| hex(h))
     }
 
@@ -482,35 +479,29 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(tmp.path().to_path_buf(), None, true);
         let hash = store.put_bytes(b"x").unwrap();
-        let entry = |path: &str, hash: &str| ActionResult {
-            outputs: vec![OutputFile { path: path.into(), hash: hash.into(), size: 1, executable: false, link: None }],
-            log: None,
-            duration_ms: 0,
+        // Raw JSON, as a remote might send it: bad paths can't be built as values.
+        let file =
+            |path: &str, hash: &str| serde_json::json!({ "path": path, "hash": hash, "size": 1, "executable": false });
+        let link = |path: &str, target: &str| {
+            let hash = files::link_hash(Path::new(target));
+            serde_json::json!({ "path": path, "hash": hash, "size": 0, "executable": false, "link": target })
         };
-        let link = |path: &str, target: &str| ActionResult {
-            outputs: vec![OutputFile {
-                path: path.into(),
-                hash: files::link_hash(Path::new(target)),
-                size: 0,
-                executable: false,
-                link: Some(target.into()),
-            }],
-            log: None,
-            duration_ms: 0,
-        };
-        let mut through = link("out/l", "../src");
-        through.outputs.extend(entry("out/l/x", &hash).outputs);
+        let entry = |outputs: Vec<serde_json::Value>| serde_json::json!({ "outputs": outputs, "duration_ms": 0 });
+        let through = entry(vec![link("out/l", "../src"), file("out/l/x", &hash)]);
         let cases = [
-            ("ok", entry("out/x", &hash), true),
+            ("ok", entry(vec![file("out/x", &hash)]), true),
             ("through a link", through, false),
-            ("parent", entry("../x", &hash), false),
-            ("absolute", entry("/etc/x", &hash), false),
-            ("unnormalized", entry("out/../../x", &hash), false),
-            ("hash path", entry("out/x", "../../secret"), false),
-            ("missing blob", entry("out/x", &"ab".repeat(32)), false),
-            ("link out", link("out/l", "../../x"), false),
-            ("absolute link", link("out/l", "/etc"), false),
-            ("link in", link("out/l", "../src"), true),
+            ("parent", entry(vec![file("../x", &hash)]), false),
+            ("absolute", entry(vec![file("/etc/x", &hash)]), false),
+            ("unnormalized", entry(vec![file("out/../../x", &hash)]), false),
+            ("dot segment", entry(vec![file("out/./x", &hash)]), false),
+            ("double slash", entry(vec![file("out//x", &hash)]), false),
+            ("root", entry(vec![file("", &hash)]), false),
+            ("hash path", entry(vec![file("out/x", "../../secret")]), false),
+            ("missing blob", entry(vec![file("out/x", &"ab".repeat(32))]), false),
+            ("link out", entry(vec![link("out/l", "../../x")]), false),
+            ("absolute link", entry(vec![link("out/l", "/etc")]), false),
+            ("link in", entry(vec![link("out/l", "../src")]), true),
         ];
         for (key, result, hit) in cases {
             write_atomic(&store.action_path(key), &serde_json::to_vec(&result).unwrap()).unwrap();

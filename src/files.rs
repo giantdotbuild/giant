@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::label;
+use crate::relpath::RelPath;
 
 pub fn hash_bytes(b: &[u8]) -> String {
     blake3::hash(b).to_hex().to_string()
@@ -190,16 +190,10 @@ fn add_pattern(set: &mut GlobSetBuilder, p: &str) -> Result<String> {
 
 /// Turn a pattern written in package `pkg` into a workspace-relative one.
 /// `//x` is workspace-relative already. A trailing `/` means "everything below".
-pub fn to_workspace_pattern(pattern: &str, pkg: &str) -> Result<String> {
-    let p = match pattern.strip_prefix("//") {
-        Some(rest) => rest.to_string(),
-        None if pattern.starts_with('/') => bail!("`{pattern}` is an absolute path; use `//` for the workspace root"),
-        None => label::join(pkg, pattern),
-    };
-    let dir_all = p.ends_with('/');
-    // Globs too, so a pattern can't reach outside the workspace.
-    let p = label::normalize(&p)?;
-    Ok(if dir_all && !p.is_empty() { format!("{p}/**") } else { p })
+pub fn to_workspace_pattern(pattern: &str, pkg: &RelPath) -> Result<String> {
+    // Globs resolve like paths, so a pattern can't reach outside the workspace.
+    let p = pkg.resolve(pattern)?;
+    Ok(if pattern.ends_with('/') && !p.is_root() { format!("{p}/**") } else { p.into() })
 }
 
 impl Globs {
@@ -223,14 +217,14 @@ impl Globs {
     /// `.gitignore` excludes are skipped while walking, but the literal prefix
     /// of a pattern is always entered: `gen/**` finds files in an ignored
     /// `gen/`, `**/*.rs` skips an ignored `target/`.
-    pub fn walk(&self, root: &Path, respect_ignore: bool) -> Result<Vec<String>> {
+    pub fn walk(&self, root: &Path, respect_ignore: bool) -> Result<Vec<RelPath>> {
         let mut out = BTreeSet::new();
         for base in &self.bases {
             let start = root.join(base);
             let Ok(meta) = fs::metadata(&start) else { continue };
             if meta.is_file() {
                 if self.is_match(base) {
-                    out.insert(base.clone());
+                    out.insert(RelPath::parse(base)?);
                 }
                 continue;
             }
@@ -245,7 +239,8 @@ impl Globs {
                 if !entry.file_type().is_some_and(|t| t.is_file() || t.is_symlink()) {
                     continue;
                 }
-                let rel = crate::workspace::path_to_rel(entry.path().strip_prefix(root).unwrap_or(entry.path()));
+                // Names that aren't UTF-8 can't be matched or named in config.
+                let Ok(rel) = RelPath::under(root, entry.path()) else { continue };
                 if self.is_match(&rel) {
                     out.insert(rel);
                 }
@@ -306,8 +301,8 @@ fn find_rule_colon(line: &str) -> Option<usize> {
 }
 
 /// Hash every file in `files` (workspace-relative), in parallel.
-pub fn hash_all(hasher: &Hasher, files: &[String]) -> Result<BTreeMap<String, String>> {
-    let hash = |f: &String| -> Result<(String, String)> { Ok((f.clone(), hasher.hash(f)?)) };
+pub fn hash_all(hasher: &Hasher, files: &[RelPath]) -> Result<BTreeMap<RelPath, String>> {
+    let hash = |f: &RelPath| -> Result<(RelPath, String)> { Ok((f.clone(), hasher.hash(f)?)) };
     if files.len() < 64 {
         return files.iter().map(hash).collect();
     }
@@ -336,14 +331,14 @@ mod tests {
 
     #[test]
     fn patterns() {
-        assert_eq!(to_workspace_pattern("src/**/*.rs", "svc").unwrap(), "svc/src/**/*.rs");
-        assert_eq!(to_workspace_pattern("//proto/*.proto", "svc").unwrap(), "proto/*.proto");
-        assert_eq!(to_workspace_pattern("gen/", "svc").unwrap(), "svc/gen/**");
-        assert_eq!(to_workspace_pattern("../shared/x.h", "svc/a").unwrap(), "svc/shared/x.h");
-        assert_eq!(to_workspace_pattern("Cargo.toml", "").unwrap(), "Cargo.toml");
-        assert_eq!(to_workspace_pattern("../lib/*.h", "svc/a").unwrap(), "svc/lib/*.h");
-        assert!(to_workspace_pattern("../*.o", "").is_err());
-        assert!(to_workspace_pattern("/etc/*.conf", "svc").is_err());
+        assert_eq!(to_workspace_pattern("src/**/*.rs", &"svc".into()).unwrap(), "svc/src/**/*.rs");
+        assert_eq!(to_workspace_pattern("//proto/*.proto", &"svc".into()).unwrap(), "proto/*.proto");
+        assert_eq!(to_workspace_pattern("gen/", &"svc".into()).unwrap(), "svc/gen/**");
+        assert_eq!(to_workspace_pattern("../shared/x.h", &"svc/a".into()).unwrap(), "svc/shared/x.h");
+        assert_eq!(to_workspace_pattern("Cargo.toml", &"".into()).unwrap(), "Cargo.toml");
+        assert_eq!(to_workspace_pattern("../lib/*.h", &"svc/a".into()).unwrap(), "svc/lib/*.h");
+        assert!(to_workspace_pattern("../*.o", &"".into()).is_err());
+        assert!(to_workspace_pattern("/etc/*.conf", &"svc".into()).is_err());
     }
 
     #[test]
@@ -369,7 +364,7 @@ mod tests {
         // Discovered by a broader glob, the ignored file is skipped.
         let g = Globs::new(&["a/**/*.rs".into()], &[]).unwrap();
         assert_eq!(g.walk(root, true).unwrap(), ["a/src/gen.rs", "a/src/main.rs", "a/src/sub/lib.rs"]);
-        assert!(g.walk(root, false).unwrap().contains(&"a/ignored/y.rs".to_string()));
+        assert!(g.walk(root, false).unwrap().contains(&"a/ignored/y.rs".into()));
     }
 
     #[test]

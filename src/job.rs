@@ -11,6 +11,7 @@ use crate::config::{Cpus, Step};
 use crate::files::{self, Globs, Hasher};
 use crate::label::Label;
 use crate::plan::Node;
+use crate::relpath::RelPath;
 use crate::workspace::Workspace;
 
 const KEY_VERSION: &str = "giant-action-v1";
@@ -25,7 +26,7 @@ pub struct Job {
     pub args: Vec<String>,
     pub root: PathBuf,
     /// Working directory, relative to the workspace root.
-    pub cwd: String,
+    pub cwd: RelPath,
     /// Environment set by config (workspace, package, task), plus GIANT_* vars.
     pub env: BTreeMap<String, String>,
     pub cache: Option<CacheSpec>,
@@ -70,7 +71,7 @@ impl Job {
         };
         args::check_choices(&bound, &t.choices).with_context(|| format!("in {}", node.label))?;
         let cwd = match &t.dir {
-            Some(d) => files::to_workspace_pattern(d, &node.label.pkg)?,
+            Some(d) => node.label.pkg.resolve(d)?,
             None => node.label.pkg.clone(),
         };
         let root_s = ws.root.to_string_lossy().to_string();
@@ -101,7 +102,7 @@ impl Job {
 
         let builtin = [
             ("GIANT_ROOT", root_s),
-            ("GIANT_PACKAGE", node.label.pkg.clone()),
+            ("GIANT_PACKAGE", node.label.pkg.to_string()),
             ("GIANT_PACKAGE_DIR", pkg_dir_s),
             ("GIANT_TASK", node.label.to_string()),
         ];
@@ -123,7 +124,7 @@ impl Job {
                 // `outputs = ["target/{{profile}}/app"]`: arguments work in paths too.
                 let sub = |list: &[String]| args::substitute_list(list, &bound, &[]);
                 let (inputs, excludes, env_inputs) = split_inputs(&sub(inputs)?, p)?;
-                let (workspace, _, ws_env) = split_inputs(&ws.settings.inputs, "")?;
+                let (workspace, _, ws_env) = split_inputs(&ws.settings.inputs, &RelPath::default())?;
                 let mut spec = CacheSpec {
                     inputs,
                     excludes,
@@ -197,7 +198,7 @@ impl Job {
 
 /// Split a task's `inputs` into workspace-relative include and `!exclude`
 /// patterns, and the `$VARIABLES` it reads.
-pub fn split_inputs(inputs: &[String], pkg: &str) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
+pub fn split_inputs(inputs: &[String], pkg: &RelPath) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
     let (mut inc, mut exc, mut vars) = (Vec::new(), Vec::new(), Vec::new());
     for i in inputs {
         if let Some(var) = i.strip_prefix('$') {
@@ -218,13 +219,13 @@ pub struct KeyParts {
     pub command: Vec<Step>,
     pub shell: Vec<String>,
     pub args: Vec<String>,
-    pub cwd: String,
+    pub cwd: RelPath,
     pub env: BTreeMap<String, String>,
     pub env_inputs: BTreeMap<String, Option<String>>,
-    pub files: BTreeMap<String, String>,
+    pub files: BTreeMap<RelPath, String>,
     /// `[workspace] inputs`; empty for most, and then left out so keys don't change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub workspace: BTreeMap<String, String>,
+    pub workspace: BTreeMap<RelPath, String>,
     pub deps: BTreeMap<String, String>,
     pub outputs: Vec<String>,
 }
@@ -240,7 +241,7 @@ impl KeyParts {
     /// The narrowed variant used with dep files: content hashes only for files
     /// the tool reported reading, paths only for the rest (so an added or
     /// removed file still counts as a change).
-    pub fn narrowed(&self, read: &BTreeSet<String>) -> KeyParts {
+    pub fn narrowed(&self, read: &BTreeSet<RelPath>) -> KeyParts {
         let mut n = self.clone();
         for (path, hash) in n.files.iter_mut() {
             if !read.contains(path) {
@@ -280,7 +281,12 @@ impl KeyParts {
     }
 }
 
-fn diff_maps(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>, what: &str, out: &mut Vec<String>) {
+fn diff_maps<K: Ord + std::fmt::Display>(
+    old: &BTreeMap<K, String>,
+    new: &BTreeMap<K, String>,
+    what: &str,
+    out: &mut Vec<String>,
+) {
     for (k, v) in new {
         match old.get(k) {
             None => out.push(format!("{what}{k} added")),
@@ -302,7 +308,7 @@ pub struct LastRun {
     pub parts: KeyParts,
     /// Files the dep file said were read, if the task has one.
     #[serde(default)]
-    pub read: Option<BTreeSet<String>>,
+    pub read: Option<BTreeSet<RelPath>>,
     /// Hash of the run's log in the CAS.
     #[serde(default)]
     pub log: Option<String>,
@@ -330,7 +336,7 @@ mod tests {
     fn parts() -> KeyParts {
         KeyParts {
             command: vec![Step::Shell("make".into())],
-            files: [("a".to_string(), "1".to_string()), ("b".to_string(), "2".to_string())].into(),
+            files: [("a".into(), "1".to_string()), ("b".into(), "2".to_string())].into(),
             ..Default::default()
         }
     }
@@ -363,7 +369,7 @@ mod tests {
     #[test]
     fn narrowing_keeps_paths() {
         let p = parts();
-        let read: BTreeSet<String> = ["a".to_string()].into();
+        let read: BTreeSet<RelPath> = ["a".into()].into();
         let mut changed_unread = parts();
         changed_unread.files.insert("b".into(), "changed".into());
         assert_eq!(p.narrowed(&read).key(), changed_unread.narrowed(&read).key());
