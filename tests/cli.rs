@@ -799,3 +799,26 @@ fn package_label_lists_its_tasks() {
     assert!(!out.stdout.contains("deployed"), "{}", out.all());
     assert_ne!(p.run(&["//nope"]).code, 0);
 }
+
+#[test]
+fn task_help_explains_a_task() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[workspace]\n[task.deploy]\ndescription = '''Deploy to an environment\n\nRolls out the api and waits for it.'''\nargs = ['env', 'region=eu']\ndeps = ['build']\nrun = 'echo deploying {{env}}'\n[task]\nbuild = 'true'\necho = 'echo'\n",
+    )]);
+    let out = p.run(&["deploy", "--help"]).ok();
+    for want in [
+        "giant deploy <env> [region=eu]",
+        "Rolls out the api",
+        "echo deploying {{env}}",
+        "deps",
+        "no, it has no inputs",
+    ] {
+        assert!(out.stdout.contains(want), "missing {want:?} in\n{}", out.all());
+    }
+    // Only the first line of a description goes in the list.
+    let list = p.run(&[]).ok();
+    assert!(list.stdout.contains("Deploy to an environment") && !list.stdout.contains("Rolls out"), "{}", list.all());
+    // After `--`, --help goes to the command.
+    assert!(p.run(&["echo", "--", "--help"]).ok().stdout.contains("--help"));
+}

@@ -262,9 +262,10 @@ pub fn main() -> Result<i32> {
     match &cli.cmd {
         None => list(&ws, &ctx, false),
         Some(Cmd::List { all }) => list(&ws, &ctx, *all),
-        Some(Cmd::Run { tasks } | Cmd::External(tasks)) => match package_only(&ws, &ctx, tasks)? {
-            Some(pkg) => list(&ws, &pkg, false),
-            None => execute(&cli, &ws, &parse_requests(&ws, &ctx, tasks)?),
+        Some(Cmd::Run { tasks } | Cmd::External(tasks)) => match (package_only(&ws, &ctx, tasks)?, tasks.as_slice()) {
+            (Some(pkg), _) => list(&ws, &pkg, false),
+            (None, [task, flag]) if flag == "--help" || flag == "-h" => task_help(&ws, &ctx, task),
+            (None, _) => execute(&cli, &ws, &parse_requests(&ws, &ctx, tasks)?),
         },
         Some(Cmd::Why { task }) => why(&ws, &ctx, task),
         Some(Cmd::Log { task }) => log(&ws, &ctx, task),
@@ -476,6 +477,7 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
         }
         v
     };
+    let rules = ws.rules();
     let mut first = true;
     for pkg in pkgs {
         let tasks: Vec<_> = pkg.tasks.iter().filter(|(n, t)| !t.hidden && !n.starts_with('_')).collect();
@@ -496,8 +498,10 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
                 let head = if params.is_empty() { name.to_string() } else { format!("{name} {params}") };
                 // Without a description, show what it does: the rule, command or deps.
                 let mut desc = match (&t.description, &t.rule, &t.run) {
-                    (Some(d), _, _) => d.clone(),
-                    (None, Some(rule), _) => style.dim(rule),
+                    (Some(d), _, _) => d.lines().next().unwrap_or_default().to_string(),
+                    (None, Some(rule), _) => {
+                        style.dim(&rules.last_description(&Label::new(pkg.rel.clone(), *name)).unwrap_or(rule.clone()))
+                    }
                     (None, None, Some(run)) => {
                         let cmd = run.steps().first().map(ToString::to_string).unwrap_or_default();
                         let line = cmd.lines().next().unwrap_or_default();
@@ -563,7 +567,7 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
     }
     if !first && tty {
         let more = if all { "" } else { " · giant list --all" };
-        let hint = format!("◆ cached · giant <task> [args] to run · giant why <task>{more}");
+        let hint = format!("◆ cached · giant <task> [args] to run · giant <task> --help{more}");
         println!("\n{}", style.dim(&hint));
     }
     Ok(0)
@@ -698,6 +702,35 @@ fn parse_age(s: &str) -> Result<std::time::Duration, String> {
 
 fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
+}
+
+/// `giant deploy --help`: what a task is for, how to call it and what it runs.
+/// `giant deploy -- --help` passes `--help` to the command instead.
+fn task_help(ws: &Workspace, ctx: &str, word: &str) -> Result<i32> {
+    let label = resolve_one(ws, ctx, word)?;
+    let t = ws.task(&label)?;
+    let style = Style::detect();
+    let usage = args::usage(&args::parse_spec(&t.args)?);
+    println!("{}", style.bold(format!("giant {} {usage}", label.short()).trim_end()));
+    if let Some(d) = &t.description {
+        println!("\n{}", d.trim_end());
+    }
+    println!();
+    let row = |k: &str, v: &str| println!("  {}  {v}", style.dim(&format!("{k:<7}")));
+    for (i, step) in t.run.iter().flat_map(|r| r.steps()).enumerate() {
+        row(if i == 0 { "runs" } else { "" }, &step.to_string());
+    }
+    if !t.deps.is_empty() {
+        row("deps", &t.deps.join(" "));
+    }
+    let cached = match (&t.inputs, t.outputs.is_empty()) {
+        (None, _) => "no, it has no inputs".to_string(),
+        (Some(_), true) => "yes".to_string(),
+        (Some(_), false) => format!("yes, restoring {}", t.outputs.join(" ")),
+    };
+    row("cached", &cached);
+    row("package", &format!("//{}", label.pkg));
+    Ok(0)
 }
 
 #[cfg(test)]

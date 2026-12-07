@@ -58,7 +58,7 @@ run = "cargo build --release"
 | Field | Meaning |
 |---|---|
 | `run` | A script, or a list of steps run in order. A step that is a list runs without a shell: `[["docker", "build", "."]]` |
-| `description` | Shown by `giant list` (`desc` works too) |
+| `description` | The first line is shown by `giant list`, all of it by `giant <task> --help` (`desc` works too) |
 | `deps` | Tasks to run first, by [label](@/docs/concepts/labels.md) |
 | `args` | Named arguments: `name`, `name=default`, `*rest`, `+rest` |
 | `env` | Environment variables for this task |

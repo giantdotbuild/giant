@@ -27,6 +27,9 @@ giant completions <shell>
 
 ## Running tasks
 
+`giant <task> --help` shows what a task is for: its full description, its arguments, what it runs,
+its deps and whether it's cached. `giant <task> -- --help` passes `--help` to the command instead.
+
 `giant <task> [args]` runs a task, with its dependencies first. Several tasks run in the order
 given: `giant fmt test`. A task with `args` takes its arguments from the words after it; one
 without takes the rest of the line, unless the next word is another task. `--` forces the rest to

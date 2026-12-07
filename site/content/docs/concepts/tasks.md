@@ -26,6 +26,21 @@ run = "./scripts/deploy.sh {{env}} {{region}}"
 
 `giant deploy prod` runs `build` first, then the script with `env=prod` and the default region.
 
+Write descriptions for tasks whose names don't explain them. The first line shows up in `giant`,
+and `giant deploy --help` prints the whole thing along with the arguments and the command, so the
+rest is a good place for what it does and when you'd want it:
+
+```toml
+[task.chaos]
+description = """
+Kill and restart Postgres while a workload runs
+
+Checks that the store recovers without losing acknowledged writes. Takes a few
+minutes, and needs Docker.
+"""
+run = "cargo run --release --bin chaos"
+```
+
 ## Running commands
 
 `run` is a script, run with the workspace shell (`sh -eu -c` unless you change it), or a list of

@@ -382,6 +382,13 @@ impl Rules {
         split(label, cfg, result).with_context(|| format!("rule `{rule}` for {label}"))
     }
 
+    /// The description the rule gave last time it ran for `label`, without
+    /// checking it's still current: one small file read, cheap enough for listing.
+    pub fn last_description(&self, label: &Label) -> Option<String> {
+        let memo: Memo = serde_json::from_slice(&std::fs::read(self.memo_path(label)).ok()?).ok()?;
+        memo.result.into_iter().find(|t| t.name.is_none())?.description
+    }
+
     fn memo_path(&self, label: &Label) -> PathBuf {
         let name = files::hash_bytes(label.to_string().as_bytes());
         self.state_dir.join("rules").join(format!("{}.json", &name[..32]))
