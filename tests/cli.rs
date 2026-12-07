@@ -481,7 +481,8 @@ fn serve(dir: &Path, token: Option<&str>) -> Server {
 #[test]
 fn remote_cache_shares_between_machines() {
     let remote = tempfile::tempdir().unwrap();
-    let server = serve(remote.path(), Some("s3cret"));
+    // The server creates its directory.
+    let server = serve(&remote.path().join("new/dir"), Some("s3cret"));
     let remote_cmd = |p: &Project, token: &str| {
         let mut c = p.cmd(&["count"]);
         c.env("GIANT_REMOTE_CACHE", &server.1).env("GIANT_CACHE_TOKEN", token);
@@ -878,4 +879,33 @@ fn confirm_needs_yes_without_a_terminal() {
     assert!(p.run(&["--yes", "deploy", "prod"]).ok().stdout.contains("deployed-prod"));
     // A dry run asks nothing.
     assert_eq!(p.run(&["-n", "deploy", "prod"]).code, 0);
+}
+
+#[test]
+fn gocacheprog_stores_and_returns_bodies() {
+    use std::io::{BufRead, BufReader, Write};
+    let p = Project::new(&[("giant.toml", "[workspace]\n")]);
+    let mut child = p
+        .cmd(&["cache", "gocacheprog"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = || serde_json::from_str::<serde_json::Value>(&lines.next().unwrap().unwrap()).unwrap();
+    assert_eq!(next()["KnownCommands"], serde_json::json!(["get", "put", "close"]));
+    // "aGVsbG8=" is "hello"; IDs are base64 bytes too.
+    writeln!(stdin, r#"{{"ID":1,"Command":"get","ActionID":"AQI="}}"#).unwrap();
+    assert_eq!(next()["Miss"], true);
+    writeln!(stdin, r#"{{"ID":2,"Command":"put","ActionID":"AQI=","OutputID":"AwQ=","BodySize":5}}"#).unwrap();
+    writeln!(stdin, "\n\"aGVsbG8=\"").unwrap();
+    assert_eq!(next()["ID"], 2);
+    writeln!(stdin, r#"{{"ID":3,"Command":"get","ActionID":"AQI="}}"#).unwrap();
+    let hit = next();
+    assert_eq!((hit["OutputID"].as_str(), hit["Size"].as_u64()), (Some("AwQ="), Some(5)));
+    assert_eq!(std::fs::read_to_string(hit["DiskPath"].as_str().unwrap()).unwrap(), "hello");
+    writeln!(stdin, r#"{{"ID":4,"Command":"close"}}"#).unwrap();
+    assert_eq!(next()["ID"], 4);
+    assert!(child.wait().unwrap().success());
 }

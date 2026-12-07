@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.23"
 blake3 = "1"
 ctrlc = "3"
 clap = { version = "4", features = ["derive", "env"] }

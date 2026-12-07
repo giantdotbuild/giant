@@ -58,6 +58,35 @@ That works outside a workspace. The server records when entries were last read, 
 least recently used first. The local cache on your machine is trimmed the same way, without
 `--dir`.
 
+## Go's build cache
+
+giant can be go's build cache, so compiled packages and test results are shared through the same
+server as task results:
+
+```console
+$ export GOCACHEPROG="giant cache gocacheprog"
+```
+
+go then asks giant for every package it would compile. It uses the workspace's cache settings
+when run inside one, or the default local cache and `GIANT_REMOTE_CACHE` outside. A machine with
+an empty local cache downloads what CI already built instead of compiling it.
+
+## sccache for Rust
+
+The server also accepts [sccache](https://github.com/mozilla/sccache)'s WebDAV backend, so
+Rust crates are shared through it too:
+
+```console
+$ export RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 \
+    SCCACHE_WEBDAV_ENDPOINT=http://cache.internal:7878/sccache \\
+    SCCACHE_WEBDAV_TOKEN="$GIANT_CACHE_TOKEN" SCCACHE_WEBDAV_DISABLE_CREATE_DIR=true
+```
+
+sccache doesn't cache crates built incrementally, hence `CARGO_INCREMENTAL=0`. That suits CI;
+on a laptop, incremental builds are usually faster for the edit loop. Binaries, proc-macros and
+build scripts always compile, and hits need the same checkout path on every machine, which CI
+runners usually have. `giant cache gc --dir` trims these entries along with the rest.
+
 ## Machines missing each other's hits
 
 The key includes environment set in config, so an absolute path in `env` (like `$HOME/...`) makes

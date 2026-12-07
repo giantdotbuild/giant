@@ -23,6 +23,7 @@ pub struct Tokens {
 }
 
 pub fn serve(addr: &str, dir: PathBuf, tokens: Tokens) -> Result<()> {
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let listener = TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?;
     eprintln!("serving cache {} on http://{}", dir.display(), listener.local_addr()?);
     let state = Arc::new((dir, tokens));
@@ -45,6 +46,11 @@ fn valid_path(p: &str) -> bool {
     match segs.as_slice() {
         ["cas", shard, name] => hex(shard) && hex(name) && name.starts_with(shard),
         ["ac", shard, name] => hex(shard) && name.strip_suffix(".json").is_some_and(|n| hex(n) && n.starts_with(shard)),
+        // sccache's WebDAV backend, with `SCCACHE_WEBDAV_ENDPOINT=<server>/sccache`.
+        ["sccache", ".sccache_check"] => true,
+        ["sccache", a, b, c, name] => {
+            [a, b, c].iter().all(|s| s.len() == 1) && hex(name) && name.starts_with(&format!("{a}{b}{c}"))
+        }
         _ => false,
     }
 }
@@ -139,5 +145,9 @@ mod tests {
         assert!(!valid_path("cas/ab/cd12"));
         assert!(!valid_path("ac/ab/ab12"));
         assert!(!valid_path("other/ab/ab"));
+        assert!(valid_path("sccache/b/e/f/bef611"));
+        assert!(valid_path("sccache/.sccache_check"));
+        assert!(!valid_path("sccache/b/e/f/abc"));
+        assert!(!valid_path("sccache/b/e/../bef"));
     }
 }

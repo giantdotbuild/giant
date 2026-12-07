@@ -6,6 +6,7 @@ mod config;
 mod events;
 mod exec;
 mod files;
+mod gocache;
 mod init;
 mod job;
 mod label;

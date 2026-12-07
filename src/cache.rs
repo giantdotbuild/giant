@@ -110,7 +110,7 @@ impl Store {
         &self.dir
     }
 
-    fn blob_path(&self, hash: &str) -> PathBuf {
+    pub fn blob_path(&self, hash: &str) -> PathBuf {
         self.dir.join(shard("cas", hash))
     }
 
@@ -236,12 +236,18 @@ impl Store {
             size: u64,
             blobs: Vec<String>,
         }
+        // A cache server also holds sccache's entries: self-contained files,
+        // evicted in the same least-recently-used order.
+        let sccache = files_under(&self.dir.join("sccache")).into_iter().map(|p| (p, false));
         let mut entries: Vec<Entry> = files_under(&self.dir.join("ac"))
             .into_iter()
-            .filter_map(|path| {
+            .map(|p| (p, true))
+            .chain(sccache)
+            .filter_map(|(path, action)| {
                 let meta = fs::metadata(&path).ok()?;
-                let blobs = fs::read(&path)
-                    .ok()
+                let blobs = action
+                    .then(|| fs::read(&path).ok())
+                    .flatten()
                     .and_then(|b| serde_json::from_slice::<ActionResult>(&b).ok())
                     .map(|r| r.blobs().cloned().collect())
                     .unwrap_or_default();
@@ -445,6 +451,20 @@ mod tests {
         assert!(store.get_action("k2").is_none());
         assert!(store.get_action("k3").is_some());
         assert!(store.blob_path(&shared).exists());
+    }
+
+    #[test]
+    fn gc_evicts_old_sccache_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path().to_path_buf(), None, true);
+        let (old, new) = (tmp.path().join("sccache/a/b/c/abc1"), tmp.path().join("sccache/a/b/d/abd1"));
+        for p in [&old, &new] {
+            write_atomic(p, b"artifact").unwrap();
+        }
+        let past = SystemTime::now() - Duration::from_secs(40 * 86400);
+        fs::File::options().write(true).open(&old).unwrap().set_modified(past).unwrap();
+        assert_eq!(store.gc(None, Some(Duration::from_secs(30 * 86400))).unwrap().actions, 1);
+        assert!(!old.exists() && new.exists());
     }
 
     #[test]

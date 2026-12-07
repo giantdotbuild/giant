@@ -150,6 +150,8 @@ enum CacheCmd {
     },
     /// Print the cache directory
     Dir,
+    /// Be go's build cache: GOCACHEPROG="giant cache gocacheprog"
+    Gocacheprog,
     /// Serve the local cache over HTTP, for use as a shared remote cache
     Serve {
         #[arg(long, default_value = "127.0.0.1:7878")]
@@ -233,6 +235,20 @@ fn shadow_builtins(mut argv: Vec<String>) -> Vec<String> {
 
 pub fn main() -> Result<i32> {
     let cli = Cli::parse_from(shadow_builtins(std::env::args().collect()));
+    // Before resolving the working directory: their own `--dir` also fills the
+    // global `-C, --dir`, and the server's may not exist yet.
+    match &cli.cmd {
+        Some(Cmd::Cache { cmd: CacheCmd::Serve { addr, dir, token, read_token } }) => {
+            let dir = dir.clone().unwrap_or_else(crate::cache::Store::default_dir);
+            let tokens = crate::serve::Tokens { write: token.clone(), read: read_token.clone() };
+            crate::serve::serve(addr, dir, tokens)?;
+            return Ok(0);
+        }
+        Some(Cmd::Cache { cmd: CacheCmd::Gc { max_size, max_age, dir: Some(dir) } }) => {
+            return gc(&crate::cache::Store::open(dir.clone(), None, false), *max_size, *max_age);
+        }
+        _ => {}
+    }
     let cwd = match &cli.dir {
         Some(d) => std::fs::canonicalize(d).with_context(|| format!("no such directory {}", d.display()))?,
         None => std::env::current_dir()?,
@@ -248,16 +264,16 @@ pub fn main() -> Result<i32> {
             complete(&cwd);
             return Ok(0);
         }
-        Some(Cmd::Cache { cmd: CacheCmd::Serve { addr, dir, token, read_token } }) => {
-            let dir = dir.clone().unwrap_or_else(crate::cache::Store::default_dir);
-            let tokens = crate::serve::Tokens { write: token.clone(), read: read_token.clone() };
-            crate::serve::serve(addr, dir, tokens)?;
-            return Ok(0);
-        }
-        Some(Cmd::Cache { cmd: CacheCmd::Gc { max_size, max_age, dir: Some(dir) } }) => {
-            return gc(&crate::cache::Store::open(dir.clone(), None, false), *max_size, *max_age);
-        }
         Some(Cmd::Watch { tasks }) => return watch(&cli, &cwd, tasks),
+        // go can run outside a workspace too; then it's the default cache and
+        // GIANT_REMOTE_CACHE.
+        Some(Cmd::Cache { cmd: CacheCmd::Gocacheprog }) => {
+            let store = Workspace::discover(&cwd).map(|ws| ws.store()).unwrap_or_else(|_| {
+                let remote = std::env::var("GIANT_REMOTE_CACHE").ok().filter(|r| !r.is_empty());
+                std::sync::Arc::new(crate::cache::Store::open(crate::cache::Store::default_dir(), remote, true))
+            });
+            return crate::gocache::serve(store);
+        }
         _ => {}
     }
     let ws = Workspace::discover(&cwd)?;
@@ -659,7 +675,7 @@ fn cache_cmd(ws: &Workspace, cmd: &CacheCmd) -> Result<i32> {
     let store = ws.store();
     match cmd {
         CacheCmd::Dir => println!("{}", store.dir().display()),
-        CacheCmd::Serve { .. } => unreachable!("handled before workspace discovery"),
+        CacheCmd::Serve { .. } | CacheCmd::Gocacheprog => unreachable!("handled before workspace discovery"),
         CacheCmd::Stats => {
             let (actions, blobs, bytes) = store.stats();
             println!("{}\n  {actions} actions, {blobs} blobs, {:.1} MiB", store.dir().display(), mib(bytes));
