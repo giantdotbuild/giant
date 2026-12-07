@@ -76,28 +76,31 @@ least recently used first. The local cache on your machine is trimmed the same w
 ## Compilers
 
 giant can also be the cache for go and for [sccache](https://github.com/mozilla/sccache), so
-compiled Go packages and Rust crates are shared through the same server and token as task
-results. Turn it on in CI:
+compiled Go packages and Rust crates are shared through the same remote as task results, server
+or bucket. Turn it on with `compilers = true` in `[workspace.cache]`, or for one run:
 
 ```console
 $ GIANT_CACHE_COMPILERS=1 giant check
 ```
 
-or for everyone with `compilers = true` in `[workspace.cache]`. Tasks then get:
+For go, tasks get `GOCACHEPROG`, which makes giant go's build cache. A fresh machine downloads the
+packages CI already compiled instead of compiling them.
 
-- `GOCACHEPROG`, which makes giant go's build cache. A fresh machine downloads the packages CI
-  already compiled instead of compiling them.
-- If `sccache` is on the PATH: `RUSTC_WRAPPER=sccache` with sccache's WebDAV backend pointed at
-  the server, and `CARGO_INCREMENTAL=0`, since sccache doesn't cache incremental builds.
+For Rust, install `sccache`. While giant runs, it keeps an sccache server of its own, and tasks
+get `RUSTC_WRAPPER=sccache` pointed at it. The server checks the local disk first, then the
+remote, and stops when giant does, so no daemon is left behind. Paths are taken relative to the
+workspace root, so checkouts in different places share hits.
 
-Anything you've set yourself, like your own `RUSTC_WRAPPER`, wins. None of it counts toward task
-keys, so machines with and without it share task results.
+Incremental builds stay on: sccache caches your dependencies and leaves the crates cargo builds
+incrementally alone. In CI, set `CARGO_INCREMENTAL=0` to cache your own crates too. Binaries,
+proc-macros and build scripts always compile. Entries from builds with and without
+`CARGO_INCREMENTAL=0` don't mix, so CI runs share with each other, and laptops with laptops.
 
-The Rust side suits CI better than laptops. Incremental builds are faster for the edit loop, and
-switching `CARGO_INCREMENTAL` makes cargo rebuild a target directory it built the other way.
-sccache also skips binaries, proc-macros and build scripts, and hits need the same checkout path
-on every machine, which CI runners usually have. `giant cache gc --dir` trims sccache's entries
-along with the rest.
+Anything you've set yourself wins: your own `RUSTC_WRAPPER` or `GOCACHEPROG`, and sccache settings
+like `SCCACHE_DIR` or `SCCACHE_MULTILEVEL_CHAIN`. None of it counts toward task keys, so machines
+with and without it share task results. With an S3 remote, sccache needs `s3:ListBucket` as well as
+`GetObject` and `PutObject`, or every miss counts as an error. `giant cache gc --dir` trims
+sccache's entries on a giant server along with the rest.
 
 Outside giant, the same works by hand: `GOCACHEPROG="giant cache gocacheprog"` for go, and
 `SCCACHE_WEBDAV_ENDPOINT=<server>/sccache` with `SCCACHE_WEBDAV_TOKEN` for sccache.

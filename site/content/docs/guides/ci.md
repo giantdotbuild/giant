@@ -26,8 +26,8 @@ deps = ["//...:lint", "//...:test"]
 The log shows a line per task and the output of the ones that fail. Add `--stream` if you want
 every task's output in the CI log.
 
-With a shared cache, set `GIANT_CACHE_COMPILERS=1` in CI too, so go and sccache reuse compiled
-packages and crates from earlier runs. See [Compilers](@/docs/guides/remote-cache.md#compilers).
+With a shared cache, set `GIANT_CACHE_COMPILERS=1` and `CARGO_INCREMENTAL=0` in CI too, so go and
+sccache reuse compiled packages and crates from earlier runs. See [Compilers](@/docs/guides/remote-cache.md#compilers).
 
 ## Only what changed
 

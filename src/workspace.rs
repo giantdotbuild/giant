@@ -110,46 +110,30 @@ impl Workspace {
             .clone()
     }
 
-    /// With `compilers = true` (or `GIANT_CACHE_COMPILERS=1`) and a remote cache:
-    /// env that makes go and sccache use giant's cache as well. Tasks get it
-    /// without it counting toward their keys, so machines with and without it
-    /// share hits. Anything already set in the environment wins.
-    pub fn compiler_env(&self) -> BTreeMap<String, String> {
+    /// `compilers = true` (or `GIANT_CACHE_COMPILERS=1`) with a remote cache:
+    /// go and sccache use giant's cache as well.
+    pub fn compilers_on(&self) -> bool {
         let on = match std::env::var("GIANT_CACHE_COMPILERS").as_deref() {
             Ok("0" | "false") => false,
             Ok("1" | "true") => true,
             _ => self.settings.cache.compilers.unwrap_or(false),
         };
-        if !on {
-            return BTreeMap::new();
-        }
-        let store = self.store();
-        let Some((remote, upload)) = store.remote() else { return BTreeMap::new() };
-        let unset = |k: &str| std::env::var_os(k).is_none();
-        let mut env = Vec::new();
-        if unset("GOCACHEPROG")
+        on && self.store().remote().is_some()
+    }
+
+    /// Env that makes go use giant as its build cache, when `compilers_on`.
+    /// Tasks get it without it counting toward their keys, so machines with
+    /// and without it share hits. A `GOCACHEPROG` you set yourself wins.
+    /// sccache gets a server per run instead; see `sccache::start`.
+    pub fn compiler_env(&self) -> BTreeMap<String, String> {
+        let mut env = BTreeMap::new();
+        if self.compilers_on()
+            && std::env::var_os("GOCACHEPROG").is_none()
             && let Ok(exe) = std::env::current_exe()
         {
-            env.push(("GOCACHEPROG", format!("{} cache gocacheprog", exe.display())));
+            env.insert("GOCACHEPROG".into(), format!("{} cache gocacheprog", exe.display()));
         }
-        let sccache =
-            std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("sccache").is_file()));
-        if unset("RUSTC_WRAPPER") && sccache {
-            env.extend([
-                ("RUSTC_WRAPPER", "sccache".to_string()),
-                // sccache doesn't cache incremental builds.
-                ("CARGO_INCREMENTAL", "0".into()),
-                ("SCCACHE_WEBDAV_ENDPOINT", format!("{remote}/sccache")),
-                ("SCCACHE_WEBDAV_DISABLE_CREATE_DIR", "true".into()),
-            ]);
-            if let Ok(token) = std::env::var("GIANT_CACHE_TOKEN") {
-                env.push(("SCCACHE_WEBDAV_TOKEN", token));
-            }
-            if !upload {
-                env.push(("SCCACHE_WEBDAV_RW_MODE", "READ_ONLY".into()));
-            }
-        }
-        env.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+        env
     }
 
     pub fn hasher(&self) -> Arc<Hasher> {

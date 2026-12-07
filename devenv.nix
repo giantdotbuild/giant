@@ -7,6 +7,8 @@
     pkgs.go
     # Builds the website in site/.
     pkgs.zola
+    # For the compiler cache tests against a real sccache.
+    pkgs.sccache
   ];
 
   languages.rust = {

@@ -910,31 +910,65 @@ fn gocacheprog_stores_and_returns_bodies() {
     assert!(child.wait().unwrap().success());
 }
 
+/// A project with a remote that's never contacted (the task isn't cached).
+fn compilers_project(on: bool, task: &str) -> Project {
+    Project::new(&[(
+        "giant.toml",
+        &format!(
+            "[workspace]\n[workspace.cache]\nremote = 'http://127.0.0.1:1'\ncompilers = {on}\n[task]\nshow = '{task}'\n"
+        ),
+    )])
+}
+
+fn with_path(p: &Project, args: &[&str], dir: &Path) -> Command {
+    let mut c = p.cmd(args);
+    c.env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()))
+        .env_remove("GOCACHEPROG")
+        .env_remove("RUSTC_WRAPPER");
+    c
+}
+
 #[test]
-fn compilers_setting_wires_go_and_sccache() {
-    let config = |on: bool| {
-        format!(
-            "[workspace]\n[workspace.cache]\nremote = 'http://127.0.0.1:1'\ncompilers = {on}\n[task]\nshow = 'echo \"[${{GOCACHEPROG-}}][${{RUSTC_WRAPPER-}}][${{SCCACHE_WEBDAV_ENDPOINT-}}][${{SCCACHE_WEBDAV_TOKEN-}}]\"'\n"
-        )
-    };
-    let p = Project::new(&[("giant.toml", &config(true)), ("bin/sccache", "#!/bin/sh\n")]);
+fn compilers_setting_wires_go() {
+    let show = "echo \"[${GOCACHEPROG-}]\"";
+    let p = compilers_project(true, show);
+    let out = Run::from(p.cmd(&["show"]).env_remove("GOCACHEPROG").output().unwrap()).ok();
+    assert!(out.stdout.contains("cache gocacheprog]"), "{}", out.all());
+    let off = Run::from(p.cmd(&["show"]).env_remove("GOCACHEPROG").env("GIANT_CACHE_COMPILERS", "0").output().unwrap());
+    assert!(off.ok().stdout.contains("[]"));
+    let mine = Run::from(p.cmd(&["show"]).env("GOCACHEPROG", "mine").output().unwrap());
+    assert!(mine.ok().stdout.contains("[mine]"));
+    let p = compilers_project(false, show);
+    assert!(Run::from(p.cmd(&["show"]).env_remove("GOCACHEPROG").output().unwrap()).ok().stdout.contains("[]"));
+}
+
+#[test]
+fn broken_sccache_is_skipped_with_a_warning() {
+    let p = compilers_project(true, "echo \"[${RUSTC_WRAPPER-}]\"");
     let bin = p.root().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("sccache"), "#!/bin/sh\nexit 1\n").unwrap();
     let mut perms = std::fs::metadata(bin.join("sccache")).unwrap().permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
     std::fs::set_permissions(bin.join("sccache"), perms).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let show = |extra: &[(&str, &str)]| {
-        let mut c = p.cmd(&["show"]);
-        c.env("PATH", &path).env("GIANT_CACHE_TOKEN", "tok").env_remove("GOCACHEPROG").env_remove("RUSTC_WRAPPER");
-        c.envs(extra.iter().copied());
-        Run::from(c.output().unwrap()).ok().stdout
+    let out = Run::from(with_path(&p, &["show"], &bin).output().unwrap()).ok();
+    assert!(out.stdout.contains("[]") && out.stderr.contains("compiling without it"), "{}", out.all());
+}
+
+#[test]
+fn sccache_server_lives_as_long_as_the_run() {
+    let Some(dir) = std::env::split_paths(&std::env::var_os("PATH").unwrap()).find(|d| d.join("sccache").is_file())
+    else {
+        eprintln!("skipped: no sccache on PATH");
+        return;
     };
-    let on = show(&[]);
-    assert!(on.contains("cache gocacheprog]"), "{on}");
-    assert!(on.contains("[sccache][http://127.0.0.1:1/sccache][tok]"), "{on}");
-    assert!(show(&[("GIANT_CACHE_COMPILERS", "0")]).contains("[][][][]"));
-    // A wrapper you already set wins.
-    assert!(show(&[("RUSTC_WRAPPER", "mine")]).contains("[mine][]"));
-    std::fs::write(p.root().join("giant.toml"), config(false)).unwrap();
-    assert!(show(&[]).contains("[][][][]"));
+    let p = compilers_project(
+        true,
+        "echo \"[$RUSTC_WRAPPER][$SCCACHE_SERVER_PORT]\"; sccache --show-stats >/dev/null && echo server-up",
+    );
+    let out =
+        Run::from(with_path(&p, &["show"], &dir).env("SCCACHE_DIR", p.root().join(".sccache")).output().unwrap()).ok();
+    assert!(out.stdout.contains("[sccache][") && out.stdout.contains("server-up"), "{}", out.all());
+    let port = out.stdout.split("][").nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
+    assert!(std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_err(), "server outlived the run");
 }

@@ -13,6 +13,7 @@ mod label;
 mod plan;
 mod query;
 mod rules;
+mod sccache;
 mod serve;
 mod signals;
 mod ui;

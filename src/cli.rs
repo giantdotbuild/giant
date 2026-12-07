@@ -384,7 +384,7 @@ fn execute(cli: &Cli, ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Resu
     execute_plan(cli, ws, &plan, jobs)
 }
 
-fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, jobs: Vec<Job>) -> Result<i32> {
+fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, mut jobs: Vec<Job>) -> Result<i32> {
     if cli.dry_run {
         let style = Style::detect();
         for j in &jobs {
@@ -410,6 +410,11 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, jobs: Vec<Job>) -> Resul
         _ => Verbosity::Normal,
     };
     let runnable = jobs.iter().filter(|j| !j.steps.is_empty()).count();
+    // Stopped when it goes out of scope, at the end of the run.
+    let sccache = (runnable > 0).then(|| crate::sccache::start(ws)).flatten();
+    if let Some(s) = &sccache {
+        jobs.iter_mut().for_each(|j| j.tool_env.extend(s.env.clone()));
+    }
     let width = jobs.iter().map(|j| j.label.short().len()).max().unwrap_or(0);
     let bus = Bus::default();
     bus.add(Box::new(ui::Terminal::new(verbosity, runnable, width, cli.stream)));
