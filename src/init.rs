@@ -185,6 +185,9 @@ pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
         println!("created {}", path.display());
     }
     let ws = Workspace::discover(dir)?;
+    if !check && is_vcs_root(&ws.root) && ignore_state_dir(&ws.root)? {
+        println!("added .giant/ to .gitignore");
+    }
     let rules = ws.rules();
     let mut found = Discovered::new();
     let mut failed = false;
@@ -207,10 +210,7 @@ pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
         let pkg = label::normalize(&pkg)?;
         let file = ws.root.join(&pkg).join(FILE_NAME);
         let context = || format!("adding tasks to {}", file.display());
-        let text = match std::fs::read_to_string(&file) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            other => other.with_context(context)?,
-        };
+        let text = read_or_empty(&file).with_context(context)?;
         let (doc, added) = add_tasks(&text, tasks).with_context(context)?;
         if added.is_empty() {
             continue;
@@ -231,6 +231,27 @@ pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
         println!("run `giant init` to add them");
     }
     Ok(i32::from(failed || (check && missing)))
+}
+
+/// A file's text, or empty if it doesn't exist. Other errors are errors, so a
+/// file we can't read is never overwritten.
+fn read_or_empty(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        other => Ok(other?),
+    }
+}
+
+/// Add `.giant/` to the root `.gitignore` unless it's already there.
+fn ignore_state_dir(root: &Path) -> Result<bool> {
+    let path = root.join(".gitignore");
+    let text = read_or_empty(&path)?;
+    if text.lines().any(|l| matches!(l.trim(), ".giant" | ".giant/" | "/.giant" | "/.giant/")) {
+        return Ok(false);
+    }
+    let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+    std::fs::write(&path, format!("{text}{sep}.giant/\n"))?;
+    Ok(true)
 }
 
 /// The discoverers to run: the built-in ones and those from the workspace
@@ -336,6 +357,15 @@ mod tests {
         assert_eq!(added, ["c"]);
         assert_eq!(text, "ignore_discovered = [\"b\"]\n[task]\na = \"mine\"\nc = \"echo c\"\n");
         assert!(add_tasks("ignore_discovered = [\"*\"]\n", tasks).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn state_dir_is_ignored_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".gitignore"), "/target").unwrap();
+        assert!(ignore_state_dir(tmp.path()).unwrap());
+        assert!(!ignore_state_dir(tmp.path()).unwrap());
+        assert_eq!(std::fs::read_to_string(tmp.path().join(".gitignore")).unwrap(), "/target\n.giant/\n");
     }
 
     #[test]

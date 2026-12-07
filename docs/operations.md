@@ -10,7 +10,7 @@ task runs (or doesn't) and you can't tell why.
 | `~/.cache/giant` | The cache: action results (`ac/`) and file contents by hash (`cas/`). Shared by every checkout on the machine | Yes, things just rerun |
 | `.giant/` in the workspace root | Last run per task, memoized rule results, a stat cache that saves rehashing unchanged files | Yes |
 
-Add `.giant/` to your `.gitignore`. The cache directory moves with `GIANT_CACHE_DIR`,
+`giant init` adds `.giant/` to the root `.gitignore` in a git or jj repo. The cache directory moves with `GIANT_CACHE_DIR`,
 `XDG_CACHE_HOME` or `[workspace.cache] dir`.
 
 ## Keeping the cache in check
