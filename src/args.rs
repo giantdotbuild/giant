@@ -5,6 +5,7 @@
 //! are substituted into the command as `{{env}}` (shell-quoted) and are also
 //! passed as positional parameters, so `$1` and `$@` work in the script.
 
+use crate::config::Step;
 use anyhow::{Result, bail};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -101,8 +102,27 @@ pub fn usage(params: &[Param]) -> String {
         .join(" ")
 }
 
-/// Replace `{{name}}` in `text`. Unknown names are an error, so typos surface.
-pub fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)]) -> Result<String> {
+/// Replace `{{name}}` in a step. Unknown names are an error, so typos surface.
+/// Shell steps get values shell-quoted. In an argument list, an element that
+/// is just `{{name}}` becomes one element per value; elsewhere values are
+/// inserted as they are.
+pub fn substitute_step(step: &Step, vars: &[(String, Vec<String>)], raw: &[(&str, String)]) -> Result<Step> {
+    let argv = match step {
+        Step::Shell(s) => return Ok(Step::Shell(substitute(s, vars, raw, true)?)),
+        Step::Argv(argv) => argv,
+    };
+    let mut out = Vec::with_capacity(argv.len());
+    for a in argv {
+        let whole = a.strip_prefix("{{").and_then(|r| r.strip_suffix("}}")).map(str::trim);
+        match whole.and_then(|n| vars.iter().find(|(v, _)| v == n)) {
+            Some((_, vals)) => out.extend(vals.iter().cloned()),
+            None => out.push(substitute(a, vars, raw, false)?),
+        }
+    }
+    Ok(Step::Argv(out))
+}
+
+fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)], quote: bool) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -114,9 +134,9 @@ pub fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, Stri
         };
         let name = after[..end].trim();
         if let Some((_, vals)) = vars.iter().find(|(n, _)| n == name) {
-            out.push_str(&shell_words::join(vals));
+            out.push_str(&if quote { shell_words::join(vals) } else { vals.join(" ") });
         } else if let Some((_, v)) = raw.iter().find(|(n, _)| *n == name) {
-            out.push_str(&shell_words::quote(v));
+            out.push_str(if quote { shell_words::quote(v) } else { v.into() }.as_ref());
         } else if is_name(name) {
             bail!("unknown variable `{{{{{name}}}}}`");
         } else {
@@ -237,12 +257,12 @@ mod tests {
         let vars = vec![("msg".to_string(), s(&["hello world"])), ("files".to_string(), s(&["a", "b c"]))];
         let raw = [("dir", "/x y".to_string())];
         assert_eq!(
-            substitute("echo {{msg}} {{ files }} {{dir}}", &vars, &raw).unwrap(),
+            substitute("echo {{msg}} {{ files }} {{dir}}", &vars, &raw, true).unwrap(),
             "echo 'hello world' a 'b c' '/x y'"
         );
-        assert!(substitute("{{nope}}", &vars, &raw).is_err());
-        assert_eq!(substitute("tpl '{{ .Name }}'", &vars, &raw).unwrap(), "tpl '{{ .Name }}'");
-        assert_eq!(substitute("awk '{print}' {{", &vars, &raw).unwrap(), "awk '{print}' {{");
+        assert!(substitute("{{nope}}", &vars, &raw, true).is_err());
+        assert_eq!(substitute("tpl '{{ .Name }}'", &vars, &raw, true).unwrap(), "tpl '{{ .Name }}'");
+        assert_eq!(substitute("awk '{print}' {{", &vars, &raw, true).unwrap(), "awk '{print}' {{");
     }
 
     fn lookup(name: &str) -> Option<String> {
@@ -251,6 +271,17 @@ mod tests {
             "EMPTY" => Some(String::new()),
             _ => None,
         }
+    }
+
+    #[test]
+    fn argv_steps() {
+        let vars = vec![("files".to_string(), vec!["a b".to_string(), "c".to_string()])];
+        let raw = [("dir", "/my dir".to_string())];
+        let argv = |v: &[&str]| Step::Argv(v.iter().map(ToString::to_string).collect());
+        let step = argv(&["wc", "{{files}}", "--dir={{dir}}", "x{{files}}"]);
+        assert_eq!(substitute_step(&step, &vars, &raw).unwrap(), argv(&["wc", "a b", "c", "--dir=/my dir", "xa b c"]));
+        // Shell steps keep their cache key: they serialize as plain strings.
+        assert_eq!(serde_json::to_string(&Step::Shell("make".into())).unwrap(), "\"make\"");
     }
 
     #[test]

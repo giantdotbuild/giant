@@ -532,3 +532,13 @@ def each(ctx):
     let missing = p.run(&["all#zzz"]);
     assert!(missing.code != 0 && missing.stderr.contains("made no task //:all#zzz"), "{}", missing.stderr);
 }
+
+#[test]
+fn argument_list_commands() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.show]\nargs = ['*words']\nrun = [['printf', '[%s]', '{{words}}'], 'echo']\n[task.raw]\nrun = [['printf', '<%s>']]\n",
+    )]);
+    assert_eq!(p.run(&["show", "a b", "$HOME", "it's"]).ok().stdout, "[a b][$HOME][it's]\n");
+    assert_eq!(p.run(&["raw", "x y", "z"]).ok().stdout, "<x y><z>");
+}

@@ -338,7 +338,7 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, jobs: Vec<Job>) -> Resul
             let kind = if j.cache.is_some() { style.cyan(" (cached)") } else { String::new() };
             println!("{}{kind}", style.bold(&j.label.short()));
             for s in &j.steps {
-                println!("  {}", style.dim(&format!("$ {}", s.trim())));
+                println!("  {}", style.dim(&format!("$ {s}")));
             }
         }
         return Ok(0);

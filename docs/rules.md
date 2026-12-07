@@ -54,6 +54,10 @@ load("helpers.star", "slugify")       # relative to this file
 The function receives `ctx` and returns `task(...)` with the same fields as a task in
 `giant.toml`.
 
+Prefer argument lists for `run` in rules: `run = [["cargo", "build", "-p", crate]]` runs without
+a shell, so file names with spaces or quotes can't break the command. Extra words from the
+command line are appended as separate arguments.
+
 ### Several tasks
 
 A rule can return a list of tasks, so each piece is cached on its own. Give the extra ones a
@@ -67,7 +71,7 @@ def images(ctx):
         name = src.removeprefix("img/").removesuffix(".png")
         tasks.append(task(
             name = name,
-            run = "pngquant {} -o out/{}.png".format(src, name),
+            run = [["pngquant", src, "-o", "out/{}.png".format(name)]],
             inputs = [src],
             outputs = ["out/{}.png".format(name)],
         ))

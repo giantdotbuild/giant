@@ -47,21 +47,21 @@ def _cargo_inputs(meta, crate):
 def _profile(ctx):
     profile = ctx.attrs.get("profile", "release")
     if profile == "release":
-        return ("--release", "release")
+        return (["--release"], "release")
     if profile in ("dev", "debug"):
-        return ("", "debug")
-    return ("--profile " + profile, profile)
+        return ([], "debug")
+    return (["--profile", profile], profile)
 
 def cargo_binary(ctx):
     """Build a binary with cargo. attrs: crate, bin, profile (release)."""
     crate = ctx.attrs.get("crate", ctx.name)
     bin = ctx.attrs.get("bin", crate)
-    flag, dir = _profile(ctx)
+    flags, dir = _profile(ctx)
     meta = _cargo_metadata(ctx)
     out = meta["target_directory"] + "/" + dir + "/" + bin
     return task(
         description = "cargo build {} ({})".format(bin, dir),
-        run = " ".join([p for p in ["cargo build", flag, "-p", crate, "--bin", bin] if p]),
+        run = [["cargo", "build"] + flags + ["-p", crate, "--bin", bin]],
         inputs = _cargo_inputs(meta, crate),
         outputs = [relpath(out)],
         depfile = relpath(out + ".d"),
@@ -73,7 +73,7 @@ def cargo_test(ctx):
     meta = _cargo_metadata(ctx)
     return task(
         description = "cargo test -p " + crate,
-        run = "cargo test -p " + crate,
+        run = [["cargo", "test", "-p", crate]],
         inputs = _cargo_inputs(meta, crate),
     )
 
@@ -100,7 +100,7 @@ def go_binary(ctx):
                 inputs.append(relpath(gosum))
     return task(
         description = "go build " + pkg,
-        run = "go build -o {} {}".format(out, pkg),
+        run = [["go", "build", "-o", out, pkg]],
         inputs = inputs,
         outputs = [out],
     )

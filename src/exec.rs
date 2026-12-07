@@ -10,6 +10,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 
 use crate::cache::{self, ActionResult, OutputFile, Store};
+use crate::config::Step;
 use crate::events::{Bus, Event, Status};
 use crate::files::{self, Globs, Hasher};
 use crate::job::{Job, LastRun};
@@ -335,11 +336,23 @@ fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Ve
 fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Arc<Mutex<Vec<u8>>>>) -> Result<()> {
     let task = job.label.to_string();
     let cwd = job.root.join(&job.cwd);
-    let (prog, shell_args) = job.shell.split_first().context("empty shell")?;
     for step in &job.steps {
-        ctx.bus.emit(Event::Command { task: task.clone(), command: step.clone() });
-        let mut cmd = Command::new(prog);
-        cmd.args(shell_args).arg(step).arg(&job.label.name).args(&job.args).current_dir(&cwd).envs(&job.env);
+        ctx.bus.emit(Event::Command { task: task.clone(), command: step.to_string() });
+        let (prog, mut cmd) = match step {
+            Step::Shell(script) => {
+                let (prog, shell_args) = job.shell.split_first().context("empty shell")?;
+                let mut cmd = Command::new(prog);
+                cmd.args(shell_args).arg(script).arg(&job.label.name).args(&job.args);
+                (prog, cmd)
+            }
+            Step::Argv(argv) => {
+                let (prog, args) = argv.split_first().context("empty argument list in `run`")?;
+                let mut cmd = Command::new(prog);
+                cmd.args(args);
+                (prog, cmd)
+            }
+        };
+        cmd.current_dir(&cwd).envs(&job.env);
         let status = match io {
             Io::Inherit => {
                 let status = signals::foreground(|| cmd.status()).with_context(|| format!("starting `{prog}`"))?;

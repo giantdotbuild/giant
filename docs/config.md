@@ -56,7 +56,7 @@ run = "cargo build --release"
 
 | Field | Meaning |
 |---|---|
-| `run` | A script, or a list of scripts run in order (stops at the first failure) |
+| `run` | A script, or a list of steps run in order (stops at the first failure). A step that is itself a list is an argument list, run without a shell: `run = [["docker", "build", "-t", "{{tag}}", "."]]` |
 | `description` / `desc` | Shown by `giant list` |
 | `deps` | Tasks to run first (see below) |
 | `args` | Named arguments (see below) |

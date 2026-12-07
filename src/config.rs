@@ -113,13 +113,30 @@ pub struct TaskConfig {
 #[serde(untagged)]
 pub enum Run {
     Script(String),
-    Steps(Vec<String>),
+    Steps(Vec<Step>),
+}
+
+/// One command: a shell script, or an argument list run without a shell.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum Step {
+    Shell(String),
+    Argv(Vec<String>),
+}
+
+impl std::fmt::Display for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Step::Shell(s) => f.write_str(s.trim()),
+            Step::Argv(a) => f.write_str(&shell_words::join(a)),
+        }
+    }
 }
 
 impl Run {
-    pub fn steps(&self) -> Vec<String> {
+    pub fn steps(&self) -> Vec<Step> {
         match self {
-            Run::Script(s) => vec![s.clone()],
+            Run::Script(s) => vec![Step::Shell(s.clone())],
             Run::Steps(v) => v.clone(),
         }
     }
@@ -189,7 +206,7 @@ mod tests {
         assert_eq!(build.run.unwrap().steps().len(), 2);
         assert_eq!(build.deps, vec![":fmt"]);
         let (_, fmt) = tasks.next().unwrap();
-        assert_eq!(fmt.into_config().run.unwrap().steps(), vec!["cargo fmt"]);
+        assert_eq!(fmt.into_config().run.unwrap().steps(), [Step::Shell("cargo fmt".into())]);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::args;
+use crate::config::Step;
 use crate::files::{self, Globs, Hasher};
 use crate::label::Label;
 use crate::plan::Node;
@@ -19,7 +20,7 @@ const KEY_VERSION: &str = "giant-action-v1";
 #[derive(Debug, Clone)]
 pub struct Job {
     pub label: Label,
-    pub steps: Vec<String>,
+    pub steps: Vec<Step>,
     pub shell: Vec<String>,
     pub args: Vec<String>,
     pub root: PathBuf,
@@ -69,20 +70,23 @@ impl Job {
         let mut steps = t
             .run
             .as_ref()
-            .map(|r| r.steps().iter().map(|s| args::substitute(s, &bound, &raw)).collect::<Result<Vec<_>>>())
+            .map(|r| r.steps().iter().map(|s| args::substitute_step(s, &bound, &raw)).collect::<Result<Vec<_>>>())
             .transpose()
             .with_context(|| format!("in {}", node.label))?
             .unwrap_or_default();
         // `test = "cargo test"` with `giant test my_test` should run
         // `cargo test my_test`: extra words go on the end of the last command,
         // unless the script already uses positional parameters.
-        if params.is_empty()
-            && !node.args.is_empty()
-            && !steps.iter().any(|s| args::uses_positional(s))
-            && let Some(last) = steps.last_mut()
-        {
-            last.push(' ');
-            last.push_str(&shell_words::join(&node.args));
+        let uses_positional = |s: &Step| matches!(s, Step::Shell(s) if args::uses_positional(s));
+        if params.is_empty() && !node.args.is_empty() && !steps.iter().any(uses_positional) {
+            match steps.last_mut() {
+                Some(Step::Shell(last)) => {
+                    last.push(' ');
+                    last.push_str(&shell_words::join(&node.args));
+                }
+                Some(Step::Argv(last)) => last.extend(node.args.iter().cloned()),
+                None => {}
+            }
         }
 
         let builtin = [
@@ -188,7 +192,7 @@ pub fn split_inputs(inputs: &[String], pkg: &str) -> Result<(Vec<String>, Vec<St
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct KeyParts {
-    pub command: Vec<String>,
+    pub command: Vec<Step>,
     pub shell: Vec<String>,
     pub args: Vec<String>,
     pub cwd: String,
@@ -299,7 +303,7 @@ mod tests {
 
     fn parts() -> KeyParts {
         KeyParts {
-            command: vec!["make".into()],
+            command: vec![Step::Shell("make".into())],
             files: [("a".to_string(), "1".to_string()), ("b".to_string(), "2".to_string())].into(),
             ..Default::default()
         }
@@ -321,7 +325,7 @@ mod tests {
         new.files.insert("a".into(), "9".into());
         new.files.remove("b");
         new.files.insert("c".into(), "3".into());
-        new.command = vec!["make all".into()];
+        new.command = vec![Step::Shell("make all".into())];
         new.env_inputs.insert("TAG".into(), None);
         assert_eq!(
             new.diff(&old),

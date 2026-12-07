@@ -538,6 +538,7 @@ fn merge(cfg: &TaskConfig, rule: RuleTask) -> TaskConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Step;
     use std::fs;
 
     struct Fixture {
@@ -592,7 +593,7 @@ def copy(ctx):
         ]);
         let label = Label::new("pkg", "copy");
         let t = f.rules.expand(&label, &task("//rules/copy.star:copy", &[("out", "all.txt")])).unwrap().remove(0).1;
-        assert_eq!(t.run.unwrap().steps(), ["cat src/a.txt src/b.txt > all.txt"]);
+        assert_eq!(t.run.unwrap().steps(), [Step::Shell("cat src/a.txt src/b.txt > all.txt".into())]);
         assert_eq!(t.inputs.unwrap(), ["src/a.txt", "src/b.txt"]);
         assert_eq!(t.outputs, ["all.txt"]);
         assert_eq!(t.description.as_deref(), Some("copies 2 files"));
@@ -618,7 +619,7 @@ def copy(ctx):
         // Rule source changes invalidate too.
         fs::write(f.root.join("rules/helpers.star"), "prefix = 'cat -n'\n").unwrap();
         let t = f.rules.expand(&label, &cfg).unwrap().remove(0).1;
-        assert!(t.run.unwrap().steps()[0].starts_with("cat -n"));
+        assert!(t.run.unwrap().steps()[0].to_string().starts_with("cat -n"));
         assert_eq!(runs(), 2, "same command and inputs: cached run");
     }
 
@@ -629,7 +630,7 @@ def copy(ctx):
         cfg.run = Some(Run::Script("custom".into()));
         cfg.deps = vec!["x".into()];
         let t = f.rules.expand(&Label::new("", "c"), &cfg).unwrap().remove(0).1;
-        assert_eq!(t.run.unwrap().steps(), ["custom"]);
+        assert_eq!(t.run.unwrap().steps(), [Step::Shell("custom".into())]);
         assert_eq!(t.deps, ["x"]);
     }
 

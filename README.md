@@ -120,7 +120,7 @@ Built in: `cargo_binary`, `cargo_test`, `go_binary`. Your own rules live in `.st
 def book(ctx):
     chapters = ctx.glob(["chapters/*.md"])
     return task(
-        run = "pandoc {} -o {}".format(" ".join(chapters), ctx.attrs["out"]),
+        run = [["pandoc"] + chapters + ["-o", ctx.attrs["out"]]],
         inputs = chapters,
         outputs = [ctx.attrs["out"]],
     )
