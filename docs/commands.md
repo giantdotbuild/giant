@@ -48,7 +48,7 @@ package that needs one:
 
 | Discoverer | Adds |
 |---|---|
-| `cargo` | a `cargo_binary` task per binary and a `cargo_test` task per crate, in the crate's directory |
+| `cargo` | per crate, in its directory: a `cargo_binary` task per binary, `test` (`cargo_test`) and `lint` (`cargo_clippy`) |
 | `go` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
 | `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file |
 | `docker` | an `image` task per Dockerfile (`docker build`), depending on the binaries it `COPY`s |

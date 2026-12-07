@@ -79,6 +79,16 @@ def cargo_test(ctx):
         inputs = _cargo_inputs(meta, crate),
     )
 
+def cargo_clippy(ctx):
+    """Lint a crate with clippy, warnings as errors; cached like cargo_test. attrs: crate."""
+    crate = ctx.attrs.get("crate", ctx.name)
+    meta = _cargo_metadata(ctx)
+    return task(
+        description = "cargo clippy -p " + crate,
+        run = [["cargo", "clippy", "-p", crate, "--all-targets", "--", "-D", "warnings"]],
+        inputs = _cargo_inputs(meta, crate),
+    )
+
 def go_binary(ctx):
     """Build a Go main package. attrs: package (.), out (bin/<name>)."""
     pkg = ctx.attrs.get("package", ".")
@@ -118,7 +128,7 @@ def _add(found, pkg, name, entry):
     found.setdefault(pkg, {})[name] = entry
 
 def discover_cargo(ctx):
-    """A cargo_binary task per binary and a cargo_test task per crate."""
+    """Per crate: a cargo_binary task per binary, cargo_test and cargo_clippy."""
     found = {}
     seen = {}
     for manifest in ctx.glob(["**/Cargo.toml"]):
@@ -140,6 +150,7 @@ def discover_cargo(ctx):
                     entry.update(crate = crate, bin = t["name"])
                 _add(found, pkg, t["name"], entry)
             _add(found, pkg, "test", {"rule": "cargo_test", "crate": crate})
+            _add(found, pkg, "lint", {"rule": "cargo_clippy", "crate": crate})
     return found
 
 def _go_name(path):

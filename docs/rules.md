@@ -20,6 +20,7 @@ rule's; `deps` and `env` are combined.
 |---|---|---|
 | `cargo_binary` | `crate` (task name), `bin` (crate), `profile` (`release`) | `cargo build -p crate --bin bin`. Inputs: the crate and every local crate it depends on, from `cargo metadata`. Uses cargo's dep file. |
 | `cargo_test` | `crate` (task name) | `cargo test -p crate`, cached while the same files are unchanged |
+| `cargo_clippy` | `crate` (task name) | `cargo clippy -p crate --all-targets -- -D warnings`, cached the same way |
 | `go_binary` | `package` (`.`), `out` (`bin/<task name>`) | `go build -o out package`. Inputs: the Go files of every main-module package it imports, from `go list -deps`. |
 
 ## Writing a rule
