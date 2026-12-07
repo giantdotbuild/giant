@@ -34,3 +34,7 @@ tempfile = "3"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# musl's allocator is slow with threads; giant hashes and walks files on several.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
