@@ -65,6 +65,8 @@ pub struct Terminal {
     failures: Vec<String>,
     tasks: usize,
     live: Option<Live>,
+    /// Events go to stdout (`--events -`), so task output goes to stderr.
+    stdout_taken: bool,
     /// Several tasks without `--stream` or `-v`: output is kept, and only a
     /// failing task's tail is printed. On a terminal the live status shows
     /// progress; elsewhere (CI, agents) the log stays short.
@@ -96,7 +98,7 @@ const PALETTE: [&str; 6] = ["36", "33", "35", "34", "32", "96"];
 impl Terminal {
     /// `runnable` is how many tasks have commands; `stream` prints all output
     /// instead of the live status.
-    pub fn new(verbosity: Verbosity, runnable: usize, width: usize, stream: bool) -> Terminal {
+    pub fn new(verbosity: Verbosity, runnable: usize, width: usize, stream: bool, stdout_taken: bool) -> Terminal {
         let prefix = runnable > 1;
         let live = prefix && !stream && verbosity == Verbosity::Normal && std::io::stderr().is_terminal();
         Terminal {
@@ -105,6 +107,7 @@ impl Terminal {
             prefix,
             live: live.then(|| Live { total: runnable, ..Default::default() }),
             buffered: prefix && !stream && verbosity <= Verbosity::Normal,
+            stdout_taken,
             width,
             reasons: HashMap::new(),
             tails: HashMap::new(),
@@ -247,12 +250,15 @@ impl Terminal {
                 if self.buffered || self.verbosity == Verbosity::Quiet {
                     return;
                 }
-                if self.prefix {
-                    let _ = writeln!(std::io::stdout().lock(), "{} {} {line}", self.colored_name(task), s.dim("│"));
-                } else if *stderr {
-                    let _ = writeln!(err, "{line}");
+                let text = if self.prefix {
+                    format!("{} {} {line}", self.colored_name(task), s.dim("│"))
                 } else {
-                    let _ = writeln!(std::io::stdout().lock(), "{line}");
+                    line.clone()
+                };
+                if self.stdout_taken || (*stderr && !self.prefix) {
+                    let _ = writeln!(err, "{text}");
+                } else {
+                    let _ = writeln!(std::io::stdout().lock(), "{text}");
                 }
             }
             Event::TaskFinished { task, status, exit_code, duration_ms, error } => {

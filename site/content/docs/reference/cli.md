@@ -56,7 +56,7 @@ as it comes instead. A lone task, or one marked `interactive`, gets the terminal
 | `-v, --verbose` | Also print commands and cache decisions |
 | `--stream` | Print every task's output as it comes, instead of the live status |
 | `-C, --directory DIR` | Run as if started in `DIR` |
-| `--events SINK` | Write the event stream as JSON lines to `-` (stdout) or a file |
+| `--events SINK` | Write the event stream as JSON lines to `-` (stdout; task output then goes to stderr) or a file |
 | `--builtin` | Use the built-in command even if a task has the same name |
 
 ## list

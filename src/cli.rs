@@ -418,9 +418,11 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, mut jobs: Vec<Job>) -> R
         jobs.iter_mut().for_each(|j| j.tool_env.extend(s.env.clone()));
     }
     let width = jobs.iter().map(|j| j.label.short().len()).max().unwrap_or(0);
+    let sinks: Vec<&String> = ws.settings.events.sinks.iter().chain(&cli.events).collect();
+    let stdout_taken = sinks.iter().any(|s| *s == "-");
     let bus = Bus::default();
-    bus.add(Box::new(ui::Terminal::new(verbosity, runnable, width, cli.stream)));
-    for spec in ws.settings.events.sinks.iter().chain(&cli.events) {
+    bus.add(Box::new(ui::Terminal::new(verbosity, runnable, width, cli.stream, stdout_taken)));
+    for spec in sinks {
         bus.add(events::open_sink(spec, &ws.root)?);
     }
 
@@ -430,6 +432,7 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, mut jobs: Vec<Job>) -> R
             .or(ws.settings.jobs)
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())),
         keep_going: cli.keep_going,
+        stdout_taken,
     };
     let ctx = exec::Ctx {
         store: ws.store(),

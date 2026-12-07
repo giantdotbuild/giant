@@ -1130,3 +1130,16 @@ fn nested_workspace_is_left_to_itself() {
     let inner = Run::from(p.cmd(&["build"]).current_dir(p.root().join("examples/demo")).output().unwrap()).ok();
     assert!(inner.stdout.contains("demo"), "{}", inner.all());
 }
+
+#[test]
+fn events_on_stdout_stay_parseable() {
+    let p =
+        Project::new(&[("giant.toml", "[task]\na = 'echo from-a'\nb = 'echo from-b'\nboth = { deps = ['a', 'b'] }\n")]);
+    for task in ["a", "both"] {
+        let out = p.run(&["--events", "-", task]).ok();
+        for line in out.stdout.lines() {
+            assert!(serde_json::from_str::<serde_json::Value>(line).is_ok(), "not JSON: {line}\n{}", out.all());
+        }
+        assert!(out.stderr.contains("from-a"), "{}", out.all());
+    }
+}

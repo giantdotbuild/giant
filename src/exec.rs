@@ -22,6 +22,8 @@ pub struct Options {
     pub jobs: usize,
     /// Keep starting independent tasks after a failure.
     pub keep_going: bool,
+    /// Events go to stdout, so no task gets the terminal's stdout.
+    pub stdout_taken: bool,
 }
 
 /// Shared services a run needs.
@@ -141,7 +143,8 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                         _ => None,
                     })
                     .collect();
-                let io = if job.interactive || (single && job.cache.is_none()) { Io::Inherit } else { Io::Pipe };
+                let attach = job.interactive || (single && job.cache.is_none() && !opts.stdout_taken);
+                let io = if attach { Io::Inherit } else { Io::Pipe };
                 interactive_running = job.interactive;
                 state[i] = State::Running;
                 running += 1;
