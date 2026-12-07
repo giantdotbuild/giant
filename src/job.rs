@@ -69,10 +69,6 @@ impl Job {
             (bound, positional)
         };
         args::check_choices(&bound, &t.choices).with_context(|| format!("in {}", node.label))?;
-        let confirm = t
-            .confirm
-            .as_ref()
-            .map(|q| bound.iter().fold(q.clone(), |q, (n, v)| q.replace(&format!("{{{{{n}}}}}"), &v.join(" "))));
         let cwd = match &t.dir {
             Some(d) => files::to_workspace_pattern(d, &node.label.pkg)?,
             None => node.label.pkg.clone(),
@@ -80,6 +76,7 @@ impl Job {
         let root_s = ws.root.to_string_lossy().to_string();
         let pkg_dir_s = pkg.dir.to_string_lossy().to_string();
         let raw = [("root", root_s.clone()), ("dir", pkg_dir_s.clone())];
+        let confirm = t.confirm.as_deref().map(|q| args::substitute(q, &bound, &raw, false)).transpose()?;
         let mut steps = t
             .run
             .as_ref()

@@ -45,6 +45,9 @@ pub fn parse_spec(spec: &[String]) -> Result<Vec<Param>> {
         if name.is_empty() || !is_name(name) {
             bail!("bad argument name in `{s}`");
         }
+        if out.iter().any(|q: &Param| q.name() == name) {
+            bail!("argument `{name}` is listed twice");
+        }
         if matches!(p, Param::Rest(..)) && i + 1 != spec.len() {
             bail!("variadic argument `{s}` must come last");
         }
@@ -140,7 +143,7 @@ pub fn substitute_list(argv: &[String], vars: &[(String, Vec<String>)], raw: &[(
     Ok(out)
 }
 
-fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)], quote: bool) -> Result<String> {
+pub fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)], quote: bool) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut quotes = Quotes::None;
@@ -321,6 +324,7 @@ mod tests {
         assert!(parse_spec(&s(&["*a", "b"])).is_err());
         assert!(parse_spec(&s(&["a=1", "b"])).is_err());
         assert!(parse_spec(&s(&["a b"])).is_err());
+        assert!(parse_spec(&s(&["a", "a=1"])).is_err());
     }
 
     #[test]

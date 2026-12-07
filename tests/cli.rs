@@ -926,7 +926,7 @@ fn argument_choices_are_checked() {
 fn confirm_needs_yes_without_a_terminal() {
     let p = Project::new(&[(
         "giant.toml",
-        "[workspace]\n[task.deploy]\nargs = ['env']\nconfirm = 'Deploy to {{env}}?'\nrun = 'echo deployed-{{env}}'\n",
+        "[workspace]\n[task.deploy]\nargs = ['env']\nconfirm = 'Deploy to {{ env }}?'\nrun = 'echo deployed-{{env}}'\n",
     )]);
     let out = p.run(&["deploy", "prod"]);
     assert_ne!(out.code, 0);

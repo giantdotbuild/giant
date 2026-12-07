@@ -213,8 +213,8 @@ impl Config {
             bail!("`[workspace] inputs` can't exclude files with `!`");
         }
         for (name, entry) in &cfg.task {
-            if name.contains([':', '/']) || name.contains(char::is_whitespace) {
-                bail!("invalid task name `{name}`: no `:`, `/` or spaces");
+            if name.contains([':', '/', '#']) || name.contains(char::is_whitespace) {
+                bail!("invalid task name `{name}`: no `:`, `/`, `#` or spaces");
             }
             if let TaskEntry::Full(t) = entry {
                 if t.rule.is_none() && !t.attrs.is_empty() {
@@ -283,6 +283,13 @@ mod tests {
     #[test]
     fn task_needs_something_to_do() {
         assert!(Config::parse("[task.a]\ndescription = 'x'\n").is_err());
+    }
+
+    #[test]
+    fn task_names_stay_addressable() {
+        for bad in ["a:b", "a/b", "a#b", "\"a b\""] {
+            assert!(Config::parse(&format!("[task]\n{bad} = 'x'\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]

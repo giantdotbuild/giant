@@ -97,7 +97,8 @@ the workspace and package directories in commands.
 
 A task without `args` takes the rest of the command line, unless the next word is another task;
 `--` forces the rest to be arguments. If the script uses positional parameters the words go there,
-otherwise they're appended to the last command.
+otherwise they're appended to the last command. A `$1` meant for awk or sed counts too, so then
+write `"$@"` where the words should go.
 
 ## Inputs and outputs
 
