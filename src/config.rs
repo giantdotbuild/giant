@@ -94,6 +94,11 @@ pub struct TaskConfig {
     pub deps: Vec<String>,
     #[serde(default)]
     pub args: Vec<String>,
+    /// Allowed values per argument: `choices = { env = ["staging", "prod"] }`.
+    #[serde(default)]
+    pub choices: BTreeMap<String, Vec<String>>,
+    /// Ask before running, e.g. `confirm = "Deploy to {{env}}?"`.
+    pub confirm: Option<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub dir: Option<String>,

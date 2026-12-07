@@ -51,6 +51,7 @@ as it comes instead. A lone task, or one marked `interactive`, gets the terminal
 | `-f, --force` | Ignore cache hits |
 | `-k, --keep-going` | After a failure, keep running tasks that don't depend on it |
 | `-n, --dry-run` | Print what would run |
+| `-y, --yes` | Answer yes to `confirm` questions |
 | `-q, --quiet` | Only print errors |
 | `-v, --verbose` | Also print commands and cache decisions |
 | `--stream` | Print every task's output as it comes, instead of the live status |

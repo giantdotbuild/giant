@@ -26,6 +26,19 @@ run = "./scripts/deploy.sh {{env}} {{region}}"
 
 `giant deploy prod` runs `build` first, then the script with `env=prod` and the default region.
 
+For tasks you don't want to get wrong, limit the values and ask first:
+
+```toml,name=giant.toml
+[task.deploy]
+args = ["env"]
+choices = { env = ["staging", "prod"] }
+confirm = "Deploy to {{env}}?"
+run = "./scripts/deploy.sh {{env}}"
+```
+
+`giant deploy prdo` fails before anything runs, and `giant deploy prod` asks first. Without a
+terminal there's nobody to ask, so it fails unless you pass `--yes`, which is what CI does.
+
 Write descriptions for tasks whose names don't explain them. The first line shows up in `giant`,
 and `giant deploy --help` prints the whole thing along with the arguments and the command, so the
 rest is a good place for what it does and when you'd want it:

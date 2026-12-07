@@ -46,6 +46,9 @@ struct Cli {
     /// Write the event stream as JSON lines (`-` for stdout, or a file path)
     #[arg(long, global = true, value_name = "SINK")]
     events: Vec<String>,
+    /// Answer yes to `confirm` prompts
+    #[arg(short, long, global = true)]
+    yes: bool,
     /// Show what would run without running it
     #[arg(short = 'n', long, global = true)]
     dry_run: bool,
@@ -376,6 +379,13 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, jobs: Vec<Job>) -> Resul
             }
         }
         return Ok(0);
+    }
+    if !cli.yes {
+        for (label, q) in jobs.iter().filter_map(|j| Some((&j.label, j.confirm.as_deref()?))) {
+            if !confirm(q).with_context(|| format!("{} asks `{q}`", label.short()))? {
+                bail!("cancelled");
+            }
+        }
     }
 
     let verbosity = match (cli.quiet, cli.verbose) {
@@ -720,6 +730,12 @@ fn task_help(ws: &Workspace, ctx: &str, word: &str) -> Result<i32> {
     for (i, step) in t.run.iter().flat_map(|r| r.steps()).enumerate() {
         row(if i == 0 { "runs" } else { "" }, &step.to_string());
     }
+    for (name, allowed) in &t.choices {
+        row("choices", &format!("{name}: {}", allowed.join(", ")));
+    }
+    if let Some(q) = &t.confirm {
+        row("asks", q);
+    }
     if !t.deps.is_empty() {
         row("deps", &t.deps.join(" "));
     }
@@ -732,6 +748,20 @@ fn task_help(ws: &Workspace, ctx: &str, word: &str) -> Result<i32> {
     row("cached", &cached);
     row("package", &format!("//{}", label.pkg));
     Ok(0)
+}
+
+/// Ask on the terminal. Without one (CI, agents) there's nobody to answer, so
+/// fail instead of hanging; `--yes` answers for them.
+fn confirm(question: &str) -> Result<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        bail!("no terminal to answer on; pass --yes to confirm");
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
 #[cfg(test)]

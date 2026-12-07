@@ -851,3 +851,31 @@ fn cache_false_always_runs() {
     assert!(p.run(&["live", "--help"]).ok().stdout.contains("cache = false"));
     assert!(!p.run(&["list"]).ok().stdout.contains("◆"));
 }
+
+#[test]
+fn argument_choices_are_checked() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[workspace]\n[task.deploy]\nargs = ['env']\nchoices = { env = ['staging', 'prod'] }\nrun = 'echo to-{{env}}'\n",
+    )]);
+    assert!(p.run(&["deploy", "staging"]).ok().stdout.contains("to-staging"));
+    let bad = p.run(&["deploy", "prdo"]);
+    assert_ne!(bad.code, 0);
+    assert!(bad.stderr.contains("pick one of staging, prod"), "{}", bad.all());
+    assert!(p.run(&["deploy", "--help"]).ok().stdout.contains("env: staging, prod"));
+}
+
+#[test]
+fn confirm_needs_yes_without_a_terminal() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[workspace]\n[task.deploy]\nargs = ['env']\nconfirm = 'Deploy to {{env}}?'\nrun = 'echo deployed-{{env}}'\n",
+    )]);
+    let out = p.run(&["deploy", "prod"]);
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("Deploy to prod?") && out.stderr.contains("--yes"), "{}", out.all());
+    assert!(!out.all().contains("deployed-"), "{}", out.all());
+    assert!(p.run(&["--yes", "deploy", "prod"]).ok().stdout.contains("deployed-prod"));
+    // A dry run asks nothing.
+    assert_eq!(p.run(&["-n", "deploy", "prod"]).code, 0);
+}

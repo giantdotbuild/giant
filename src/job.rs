@@ -29,6 +29,8 @@ pub struct Job {
     /// Environment set by config (workspace, package, task), plus GIANT_* vars.
     pub env: BTreeMap<String, String>,
     pub cache: Option<CacheSpec>,
+    /// The `confirm` question, arguments filled in.
+    pub confirm: Option<String>,
     pub interactive: bool,
     /// Slots it takes from `-j`; `usize::MAX` for all of them.
     pub cpus: usize,
@@ -64,6 +66,11 @@ impl Job {
             let positional = bound.iter().flat_map(|(_, v)| v.clone()).collect();
             (bound, positional)
         };
+        args::check_choices(&bound, &t.choices).with_context(|| format!("in {}", node.label))?;
+        let confirm = t
+            .confirm
+            .as_ref()
+            .map(|q| bound.iter().fold(q.clone(), |q, (n, v)| q.replace(&format!("{{{{{n}}}}}"), &v.join(" "))));
         let cwd = match &t.dir {
             Some(d) => files::to_workspace_pattern(d, &node.label.pkg)?,
             None => node.label.pkg.clone(),
@@ -146,6 +153,7 @@ impl Job {
             env,
             cache,
             interactive: t.interactive,
+            confirm,
             cpus: match t.cpus {
                 None => 1,
                 Some(Cpus::Count(n)) => n,

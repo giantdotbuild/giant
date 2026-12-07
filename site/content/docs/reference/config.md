@@ -61,6 +61,8 @@ run = "cargo build --release"
 | `description` | The first line is shown by `giant list`, all of it by `giant <task> --help` (`desc` works too) |
 | `deps` | Tasks to run first, by [label](@/docs/concepts/labels.md) |
 | `args` | Named arguments: `name`, `name=default`, `*rest`, `+rest` |
+| `choices` | Allowed values per argument: `{ env = ["staging", "prod"] }` |
+| `confirm` | Ask before running, e.g. `"Deploy to {{env}}?"`. Fails without a terminal unless `--yes` |
 | `env` | Environment variables for this task |
 | `dir` | Working directory, relative to the package (`//` for the root) |
 | `shell` | Overrides the workspace shell |

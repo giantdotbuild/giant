@@ -7,6 +7,7 @@
 
 use crate::config::Step;
 use anyhow::{Result, bail};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Param {
@@ -53,6 +54,19 @@ pub fn parse_spec(spec: &[String]) -> Result<Vec<Param>> {
         out.push(p);
     }
     Ok(out)
+}
+
+/// Every value of an argument with `choices` must be one of them.
+pub fn check_choices(bound: &[(String, Vec<String>)], choices: &BTreeMap<String, Vec<String>>) -> Result<()> {
+    for (name, allowed) in choices {
+        let Some((_, values)) = bound.iter().find(|(n, _)| n == name) else {
+            bail!("`choices` names `{name}`, which isn't in `args`");
+        };
+        if let Some(bad) = values.iter().find(|v| !allowed.contains(v)) {
+            bail!("`{bad}` isn't a valid `{name}`; pick one of {}", allowed.join(", "));
+        }
+    }
+    Ok(())
 }
 
 /// How many of `words` a task with these params takes from the command line.
