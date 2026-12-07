@@ -52,6 +52,11 @@ package that needs one:
 | `go` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
 | `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file |
 | `docker` | an `image` task per Dockerfile (`docker build`), depending on the binaries it `COPY`s |
+| `nix` | a `nix-<package>` task per flake package for this system (`nix build .#package`) |
+
+Nix tasks aren't cached by giant either, since Nix has its own store and binary cache. They
+are there so `giant` lists them and other tasks can depend on them, like a `docker load` of an
+image built with `dockerTools`.
 
 Image tasks aren't cached: an image lives in the Docker daemon, not in a file giant could
 restore, and Docker's layer cache already skips unchanged steps. What giant adds is ordering:

@@ -226,3 +226,21 @@ def discover_docker(ctx):
             entry["deps"] = deps
         _add(found, pkg, "image-" + variant if variant else "image", entry)
     return found
+
+def discover_nix(ctx):
+    """A `nix build` task per flake package for this system, named nix-<package>.
+    Not cached by giant: nix has a store and cache of its own."""
+    found = {}
+    flakes = ctx.glob(["**/flake.nix"])
+    if not flakes:
+        return found
+    system = ctx.run(["nix", "eval", "--impure", "--raw", "--expr", "builtins.currentSystem"]).strip()
+    for flake in flakes:
+        dir = _parent(flake)
+        shown = ctx.run_json(
+            ["nix", "flake", "show", "--json", "./" + dir],
+            inputs = ["**/flake.nix", "**/flake.lock"],
+        )
+        for name in (shown.get("packages") or {}).get(system) or {}:
+            _add(found, dir, "nix-" + name, {"description": "nix build .#" + name, "run": [["nix", "build", ".#" + name]]})
+    return found

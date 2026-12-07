@@ -46,7 +46,7 @@ If you happen to use Nix, there's a flake: `nix profile install .`
 Then, in a project:
 
 ```bash
-giant init      # finds crates, Go binaries, npm scripts and Dockerfiles, or wraps a justfile/Makefile
+giant init      # finds crates, Go binaries, npm scripts, Dockerfiles and flakes, or wraps a justfile/Makefile
 giant           # list tasks
 giant test      # run one
 ```

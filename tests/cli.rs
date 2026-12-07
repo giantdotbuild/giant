@@ -413,7 +413,7 @@ fn init_runs_custom_discoverers() {
     assert!(!p.root().join("charts/a/giant.toml").exists());
     let out = p.run(&["init", "nope"]);
     assert_eq!(out.code, 2);
-    assert!(out.stderr.contains("there are: cargo, go, node, docker, helm, broken"), "{}", out.all());
+    assert!(out.stderr.contains("there are: cargo, go, node, docker, nix, helm, broken"), "{}", out.all());
 }
 
 #[test]
@@ -720,4 +720,22 @@ fn workspace_inputs_count_for_every_cached_task() {
     assert!(p.run(&["why", "build"]).ok().stdout.contains("cache hit"));
     let r = Run::from(p.cmd(&["build"]).env("TOOL_FLAGS", "-O3").output().unwrap()).ok();
     assert!(r.stdout.contains("ran"), "{}", r.all());
+}
+
+#[test]
+fn init_discovers_flake_packages() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("flake.nix", "{}\n"),
+        (
+            "fake/nix",
+            "#!/bin/sh\ncase \"$1\" in\n  eval) printf x86_64-linux ;;\n  flake) echo '{\"packages\": {\"x86_64-linux\": {\"default\": {}, \"image\": {}}, \"aarch64-linux\": {\"other\": {}}}}' ;;\nesac\n",
+        ),
+    ]);
+    fs::set_permissions(p.root().join("fake/nix"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", p.root().join("fake").display(), std::env::var("PATH").unwrap());
+    let out = Run::from(p.cmd(&["init", "nix"]).env("PATH", path).output().unwrap()).ok();
+    assert!(out.stdout.contains("added //:nix-default") && out.stdout.contains("added //:nix-image"), "{}", out.all());
+    assert!(!out.stdout.contains("nix-other"), "{}", out.all());
+    assert!(p.read("giant.toml").contains(r#"run = [["nix", "build", ".#image"]]"#));
 }
