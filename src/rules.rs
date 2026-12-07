@@ -536,8 +536,13 @@ fn split(label: &Label, cfg: &TaskConfig, tasks: Vec<RuleTask>) -> Result<Vec<(S
         deps: subs.iter().flat_map(|t| &t.name).map(|n| format!("#{n}")).collect(),
         ..Default::default()
     });
-    let base =
-        TaskConfig { env: cfg.env.clone(), dir: cfg.dir.clone(), shell: cfg.shell.clone(), ..Default::default() };
+    let base = TaskConfig {
+        env: cfg.env.clone(),
+        dir: cfg.dir.clone(),
+        shell: cfg.shell.clone(),
+        cache: cfg.cache,
+        ..Default::default()
+    };
     let mut out = vec![(entry.clone(), merge(cfg, main))];
     for t in subs {
         let name = t.name.as_deref().unwrap_or_default();

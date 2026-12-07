@@ -110,7 +110,7 @@ impl Job {
         }
         env.extend(builtin.map(|(k, v)| (k.to_string(), v)));
 
-        let cache = match &t.inputs {
+        let cache = match t.inputs.as_ref().filter(|_| t.cached()) {
             None => None,
             Some(inputs) => {
                 let p = &node.label.pkg;

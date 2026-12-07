@@ -105,6 +105,8 @@ pub struct TaskConfig {
     pub outputs: Vec<String>,
     /// Make-style dep file the command writes, listing the files it read.
     pub depfile: Option<String>,
+    /// `cache = false`: always run, even with inputs (live or flaky tests).
+    pub cache: Option<bool>,
     /// Run with the terminal attached and nothing else running alongside.
     #[serde(default)]
     pub interactive: bool,
@@ -173,6 +175,13 @@ impl Run {
             Run::Script(s) => vec![Step::Shell(s.clone())],
             Run::Steps(v) => v.clone(),
         }
+    }
+}
+
+impl TaskConfig {
+    /// Whether results are cached. Rule tasks count once expanded.
+    pub fn cached(&self) -> bool {
+        self.inputs.is_some() && self.cache != Some(false)
     }
 }
 

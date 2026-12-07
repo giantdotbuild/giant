@@ -81,7 +81,7 @@ pub fn graph(ws: &Workspace, ctx: &str, tasks: &[String], format: &str) -> Resul
         "dot" => {
             out.push_str("digraph giant {\n  rankdir=LR;\n");
             for (i, n) in plan.nodes.iter().enumerate() {
-                let shape = if n.task.inputs.is_some() { "box" } else { "ellipse" };
+                let shape = if n.task.cached() { "box" } else { "ellipse" };
                 writeln!(out, "  n{i} [label={:?}, shape={shape}];", name(i))?;
                 for d in &n.deps {
                     writeln!(out, "  n{i} -> n{d};")?;

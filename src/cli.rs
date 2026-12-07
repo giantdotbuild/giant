@@ -512,7 +512,7 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
                 if !t.aliases.is_empty() {
                     desc = format!("{desc} {}", style.dim(&format!("[{}]", t.aliases.join(", "))));
                 }
-                if t.inputs.is_some() || t.rule.is_some() {
+                if (t.inputs.is_some() || t.rule.is_some()) && t.cache != Some(false) {
                     desc = format!("{desc} {}", style.cyan("◆"));
                 }
                 (head, desc.trim().to_string())
@@ -724,6 +724,7 @@ fn task_help(ws: &Workspace, ctx: &str, word: &str) -> Result<i32> {
         row("deps", &t.deps.join(" "));
     }
     let cached = match (&t.inputs, t.outputs.is_empty()) {
+        _ if t.cache == Some(false) => "no, it has `cache = false`".to_string(),
         (None, _) => "no, it has no inputs".to_string(),
         (Some(_), true) => "yes".to_string(),
         (Some(_), false) => format!("yes, restoring {}", t.outputs.join(" ")),

@@ -838,3 +838,16 @@ fn only_failing_output_is_printed_off_a_terminal() {
     assert!(out.all().contains("clue-from-bad"), "{}", out.all());
     assert!(!out.all().contains("noise-from-quiet"), "{}", out.all());
 }
+
+#[test]
+fn cache_false_always_runs() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[task.live]\ninputs = ['in.txt']\ncache = false\nrun = 'echo ran-live'\n"),
+        ("in.txt", "x"),
+    ]);
+    for _ in 0..2 {
+        assert!(p.run(&["live"]).ok().stdout.contains("ran-live"));
+    }
+    assert!(p.run(&["live", "--help"]).ok().stdout.contains("cache = false"));
+    assert!(!p.run(&["list"]).ok().stdout.contains("◆"));
+}

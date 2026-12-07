@@ -87,6 +87,18 @@ declare can get a stale hit. When unsure, declare a whole directory, or use a
 `giant why <task>` tells you what would make a task run, and `giant log <task>` shows the last
 run's output, even after a cache hit.
 
+Some tasks depend on things no file captures: integration tests against a live service, or tests
+that are flaky. A cached pass hides them until their inputs change, so turn caching off for those:
+
+```toml,name=giant.toml
+[task.test]
+rule = "cargo_test"
+crate = "store-e2e"
+cache = false
+```
+
+`giant -f test` also runs everything once without the cache, say in a nightly CI job.
+
 ## Where the cache lives
 
 Locally in `~/.cache/giant` (or `$GIANT_CACHE_DIR`), shared by every checkout on the machine. To
