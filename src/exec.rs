@@ -33,6 +33,8 @@ pub struct Ctx {
     pub state_dir: PathBuf,
     /// Ignore cache hits and run everything.
     pub force: bool,
+    /// Shared with the tools tasks run (`make`, `cargo`), holding `-j` tokens.
+    pub jobserver: jobserver::Client,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -46,6 +48,12 @@ struct Outcome {
     status: Status,
     /// Output digest, for cacheable tasks.
     digest: Option<String>,
+}
+
+enum Msg {
+    /// A task finished; a failure carries its exit code.
+    Done(usize, Result<Outcome, Option<i32>>),
+    Token(jobserver::Acquired),
 }
 
 enum State {
@@ -65,8 +73,23 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
 
     let mut state: Vec<State> = (0..n).map(|_| State::Pending).collect();
     let mut jobs: Vec<Option<Job>> = jobs.into_iter().map(Some).collect();
-    // A failure carries the task's exit code.
-    let (tx, rx) = mpsc::channel::<(usize, Result<Outcome, Option<i32>>)>();
+    let (tx, rx) = mpsc::channel::<Msg>();
+    // Every running task holds tokens from the jobserver its tools share, so
+    // nested `make`/`cargo` parallelism stays within `-j` too.
+    let token_tx = tx.clone();
+    let helper = match ctx.jobserver.clone().into_helper_thread(move |t| {
+        if let Ok(t) = t {
+            let _ = token_tx.send(Msg::Token(t));
+        }
+    }) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("error: starting the jobserver: {e}");
+            return 2;
+        }
+    };
+    let mut tokens = Vec::new();
+    let mut requested = 0usize;
     let mut running = 0usize;
     let mut interactive_running = false;
     let mut aborted = false;
@@ -74,9 +97,10 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
     let mut exit_code = 0;
 
     loop {
+        let mut waiting = false;
         if !interrupted() && (!aborted || opts.keep_going) {
             for i in 0..n {
-                if running >= opts.jobs.max(1) || interactive_running {
+                if interactive_running {
                     break;
                 }
                 if !matches!(state[i], State::Pending) {
@@ -91,6 +115,24 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                     jobs[i] = Some(job);
                     break;
                 }
+                let need = if job.steps.is_empty() { 0 } else { job.cpus.min(opts.jobs.max(1)) };
+                // Once a task waits for tokens, later tasks can't take them
+                // (it would starve), but ones needing none still start.
+                if waiting && need > 0 {
+                    jobs[i] = Some(job);
+                    continue;
+                }
+                if tokens.len() < need {
+                    let missing = need - tokens.len();
+                    for _ in requested..missing {
+                        helper.request_token();
+                    }
+                    requested = requested.max(missing);
+                    jobs[i] = Some(job);
+                    waiting = true;
+                    continue;
+                }
+                let held: Vec<_> = tokens.drain(..need).collect();
                 let deps: BTreeMap<String, String> = node
                     .deps
                     .iter()
@@ -106,14 +148,26 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                 let (tx, ctx) = (tx.clone(), ctx.clone());
                 std::thread::spawn(move || {
                     let r = execute(&ctx, &job, deps, io);
-                    let _ = tx.send((i, r));
+                    drop(held);
+                    let _ = tx.send(Msg::Done(i, r));
                 });
             }
         }
-        if running == 0 {
-            break;
+        if !waiting {
+            // Hand back tokens nobody is waiting for, so tools can use them.
+            tokens.clear();
+            if running == 0 {
+                break;
+            }
         }
-        let (i, result) = rx.recv().expect("workers hold a sender");
+        let (i, result) = match rx.recv().expect("workers hold a sender") {
+            Msg::Token(t) => {
+                requested = requested.saturating_sub(1);
+                tokens.push(t);
+                continue;
+            }
+            Msg::Done(i, result) => (i, result),
+        };
         running -= 1;
         interactive_running = false;
         match result {
@@ -353,6 +407,7 @@ fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Arc<Mutex<Vec<u8>>>>) ->
             }
         };
         cmd.current_dir(&cwd).envs(&job.env);
+        ctx.jobserver.configure_make(&mut cmd);
         let status = match io {
             Io::Inherit => {
                 let status = signals::foreground(|| cmd.status()).with_context(|| format!("starting `{prog}`"))?;

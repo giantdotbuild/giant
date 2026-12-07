@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::args;
-use crate::config::Step;
+use crate::config::{Cpus, Step};
 use crate::files::{self, Globs, Hasher};
 use crate::label::Label;
 use crate::plan::Node;
@@ -30,6 +30,8 @@ pub struct Job {
     pub env: BTreeMap<String, String>,
     pub cache: Option<CacheSpec>,
     pub interactive: bool,
+    /// Slots it takes from `-j`; `usize::MAX` for all of them.
+    pub cpus: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -138,6 +140,11 @@ impl Job {
             env,
             cache,
             interactive: t.interactive,
+            cpus: match t.cpus {
+                None => 1,
+                Some(Cpus::Count(n)) => n,
+                Some(Cpus::All) => usize::MAX,
+            },
         })
     }
 

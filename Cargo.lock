@@ -856,6 +856,7 @@ dependencies = [
  "ctrlc",
  "globset",
  "ignore",
+ "jobserver",
  "libc",
  "serde",
  "serde_json",

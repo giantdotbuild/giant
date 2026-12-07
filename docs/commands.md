@@ -33,7 +33,7 @@ giant completions nu | save -f ~/.config/nushell/giant.nu   # then `use giant.nu
 
 | Flag | |
 |---|---|
-| `-j, --jobs N` | Tasks to run at once (default: CPUs, or `[workspace] jobs`) |
+| `-j, --jobs N` | Parallelism (default: CPUs, or `[workspace] jobs`). Tasks share it with the tools they run through a jobserver, see below |
 | `-f, --force` | Ignore cache hits |
 | `-k, --keep-going` | After a failure, keep running tasks that don't depend on it |
 | `-n, --dry-run` | Print what would run |
@@ -72,6 +72,15 @@ changing the root one affects everything. Dependents of affected tasks are affec
 ```bash
 giant affected --since origin/main test --run   # run the affected `test` tasks
 ```
+
+## Parallelism
+
+`-j N` is shared by giant and the tools it runs. Tasks get a GNU make jobserver in `MAKEFLAGS`
+and `CARGO_MAKEFLAGS`, so `make`, `cargo` (and the rustc processes it starts), `ninja` and others
+that support it take slots from the same pool: `giant -j 8` with three `cargo build` tasks runs at
+most eight compilers in total. A tool given an explicit `-j` (like `make -j8`) ignores the pool.
+
+For tools without jobserver support, set `cpus` on the task so it takes more than one slot.
 
 ## Exit codes
 

@@ -98,6 +98,8 @@ pub struct TaskConfig {
     /// Run with the terminal attached and nothing else running alongside.
     #[serde(default)]
     pub interactive: bool,
+    /// How many of the `-j` slots the task takes.
+    pub cpus: Option<Cpus>,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -114,6 +116,28 @@ pub struct TaskConfig {
 pub enum Run {
     Script(String),
     Steps(Vec<Step>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Cpus {
+    Count(usize),
+    All,
+}
+
+impl<'de> Deserialize<'de> for Cpus {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Count(usize),
+            Name(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Count(n) if n > 0 => Ok(Cpus::Count(n)),
+            Raw::Name(s) if s == "all" => Ok(Cpus::All),
+            _ => Err(serde::de::Error::custom("`cpus` must be a positive number or \"all\"")),
+        }
+    }
 }
 
 /// One command: a shell script, or an argument list run without a shell.

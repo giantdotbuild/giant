@@ -542,3 +542,25 @@ fn argument_list_commands() {
     assert_eq!(p.run(&["show", "a b", "$HOME", "it's"]).ok().stdout, "[a b][$HOME][it's]\n");
     assert_eq!(p.run(&["raw", "x y", "z"]).ok().stdout, "<x y><z>");
 }
+
+#[test]
+fn cpus_limit_parallelism() {
+    let task = |cpus: &str| format!("run = 'echo start >> log; sleep 0.3; echo end >> log'\ncpus = {cpus}\n");
+    let toml = format!("[task]\nall = {{ deps = ['a', 'b'] }}\n[task.a]\n{}[task.b]\n{}", task("2"), task("2"));
+    let p = Project::new(&[("giant.toml", &toml)]);
+    p.run(&["-j", "2", "all"]).ok();
+    assert_eq!(p.read("log"), "start\nend\nstart\nend\n");
+
+    let toml = format!("[task]\nall = {{ deps = ['a', 'b'] }}\n[task.a]\n{}[task.b]\n{}", task("1"), task("1"));
+    let p = Project::new(&[("giant.toml", &toml)]);
+    p.run(&["-j", "2", "all"]).ok();
+    assert_eq!(p.read("log"), "start\nstart\nend\nend\n");
+}
+
+#[test]
+fn tasks_get_a_jobserver() {
+    let p = Project::new(&[("giant.toml", "[task]\nt = 'echo \"$MAKEFLAGS\"'\n")]);
+    assert!(p.run(&["t"]).ok().stdout.contains("--jobserver-auth="));
+    let p = Project::new(&[("giant.toml", "[task.bad]\nrun = 'true'\ncpus = 0\n")]);
+    assert!(p.run(&["bad"]).stderr.contains("positive number"));
+}

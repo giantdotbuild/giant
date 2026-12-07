@@ -67,6 +67,7 @@ run = "cargo build --release"
 | `outputs` | Files and directories the task produces |
 | `depfile` | Make-style dep file the command writes |
 | `interactive` | Attach the terminal and run alone |
+| `cpus` | How many of the `-j` slots the task takes: a number, or `"all"` to run alone. For tools that parallelize internally but don't use a jobserver, like `go build` |
 | `hidden` | Leave out of `giant list` (so do names starting with `_`) |
 | `aliases` | Other names for the task |
 | `rule` | Compute the task with a Starlark rule (see [rules.md](rules.md)) |

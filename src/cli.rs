@@ -370,6 +370,7 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, jobs: Vec<Job>) -> Resul
         bus: bus.clone(),
         state_dir: ws.state_dir(),
         force: cli.force,
+        jobserver: jobserver::Client::new(opts.jobs.max(1)).context("creating the jobserver")?,
     };
     let code = exec::run(plan, jobs, ctx, &opts);
     bus.finish();
