@@ -146,3 +146,7 @@ Credit where it's due: [just](https://github.com/casey/just) for the argument sy
 and Buck2 for labels and Starlark, Pants for the idea behind `giant init`, and GNU make for the
 jobserver. I appreciate all feedback. If there's a problem, open an issue or pull request.
 Thanks!
+
+## License
+
+Apache 2.0, see [LICENSE](LICENSE).

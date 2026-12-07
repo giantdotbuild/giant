@@ -3,6 +3,9 @@ name = "giant"
 version = "0.1.0"
 edition = "2024"
 description = "A task runner that grows into a content-addressed build tool"
+license = "Apache-2.0"
+repository = "https://github.com/giantdotbuild/giant"
+homepage = "https://giant.build"
 
 [[bin]]
 name = "giant"
