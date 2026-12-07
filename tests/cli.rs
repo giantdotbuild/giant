@@ -456,7 +456,7 @@ fn serve(dir: &Path, token: Option<&str>) -> Server {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_giant"));
     cmd.args(["cache", "serve", "--addr", "127.0.0.1:0", "--dir"]).arg(dir).stderr(std::process::Stdio::piped());
     match token {
-        Some(t) => cmd.env("GIANT_CACHE_TOKEN", t),
+        Some(t) => cmd.env("GIANT_CACHE_TOKEN", t).env("GIANT_CACHE_READ_TOKEN", "reader"),
         None => cmd.env_remove("GIANT_CACHE_TOKEN"),
     };
     let mut child = cmd.spawn().unwrap();
@@ -471,10 +471,12 @@ fn serve(dir: &Path, token: Option<&str>) -> Server {
 fn remote_cache_shares_between_machines() {
     let remote = tempfile::tempdir().unwrap();
     let server = serve(remote.path(), Some("s3cret"));
-    let with_remote = |p: &Project, token: &str| {
-        let out = p.cmd(&["count"]).env("GIANT_REMOTE_CACHE", &server.1).env("GIANT_CACHE_TOKEN", token).output();
-        Run::from(out.unwrap()).ok()
+    let remote_cmd = |p: &Project, token: &str| {
+        let mut c = p.cmd(&["count"]);
+        c.env("GIANT_REMOTE_CACHE", &server.1).env("GIANT_CACHE_TOKEN", token);
+        c
     };
+    let with_remote = |p: &Project, token: &str| Run::from(remote_cmd(p, token).output().unwrap()).ok();
 
     // Wrong token: the build still works, the upload is refused with a warning.
     let a = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
@@ -488,6 +490,15 @@ fn remote_cache_shares_between_machines() {
     let r = with_remote(&b, "s3cret");
     assert!(!r.stdout.contains("ran-"), "{}", r.all());
     assert_eq!(b.read("out/count.txt"), "1\n");
+
+    // The read-only token gets hits but can't upload; GIANT_CACHE_UPLOAD=0 stops it trying.
+    let c = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    assert!(!with_remote(&c, "reader").stdout.contains("ran-"));
+    c.write("src/a.txt", "c\n");
+    assert!(with_remote(&c, "reader").stderr.contains("remote cache upload failed"));
+    c.write("src/a.txt", "cc\n");
+    let r = Run::from(remote_cmd(&c, "reader").env("GIANT_CACHE_UPLOAD", "0").output().unwrap()).ok();
+    assert!(r.stdout.contains("ran-") && !r.stderr.contains("upload failed"), "{}", r.all());
 }
 
 #[test]

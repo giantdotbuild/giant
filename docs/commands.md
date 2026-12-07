@@ -12,7 +12,7 @@ giant graph [tasks] [--format tree|dot|mermaid]
 giant affected --since <rev> [names] [--run]
 giant cache stats|dir|clean
 giant cache gc [--max-size 10G] [--max-age 30d]
-giant cache serve [--addr 127.0.0.1:7878] [--dir DIR] [--token T]
+giant cache serve [--addr 127.0.0.1:7878] [--dir DIR] [--token T] [--read-token R]
 giant init [names] [--check]   create giant.toml and add the tasks discoverers find
 giant completions <shell>      print a completion script (bash, zsh, fish, nu)
 ```

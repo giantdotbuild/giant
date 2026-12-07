@@ -151,6 +151,9 @@ enum CacheCmd {
         /// Require `Authorization: Bearer <token>` (clients set GIANT_CACHE_TOKEN)
         #[arg(long, env = "GIANT_CACHE_TOKEN", hide_env_values = true)]
         token: Option<String>,
+        /// Also accept this token, for reading only
+        #[arg(long, env = "GIANT_CACHE_READ_TOKEN", hide_env_values = true, requires = "token")]
+        read_token: Option<String>,
     },
 }
 
@@ -236,9 +239,10 @@ pub fn main() -> Result<i32> {
             complete(&cwd);
             return Ok(0);
         }
-        Some(Cmd::Cache { cmd: CacheCmd::Serve { addr, dir, token } }) => {
+        Some(Cmd::Cache { cmd: CacheCmd::Serve { addr, dir, token, read_token } }) => {
             let dir = dir.clone().unwrap_or_else(crate::cache::Store::default_dir);
-            crate::serve::serve(addr, dir, token.clone())?;
+            let tokens = crate::serve::Tokens { write: token.clone(), read: read_token.clone() };
+            crate::serve::serve(addr, dir, tokens)?;
             return Ok(0);
         }
         Some(Cmd::Watch { tasks }) => return watch(&cli, &cwd, tasks),

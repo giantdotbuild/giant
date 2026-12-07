@@ -10,8 +10,8 @@ task runs (or doesn't) and you can't tell why.
 | `~/.cache/giant` | The cache: action results (`ac/`) and file contents by hash (`cas/`). Shared by every checkout on the machine | Yes, things just rerun |
 | `.giant/` in the workspace root | Last run per task, memoized rule results, a stat cache that saves rehashing unchanged files | Yes |
 
-`giant init` adds `.giant/` to the root `.gitignore` in a git or jj repo. The cache directory moves with `GIANT_CACHE_DIR`,
-`XDG_CACHE_HOME` or `[workspace.cache] dir`.
+`giant init` adds `.giant/` to the root `.gitignore` in a git or jj repo. The cache directory
+moves with `GIANT_CACHE_DIR`, `XDG_CACHE_HOME` or `[workspace.cache] dir`.
 
 ## Keeping the cache in check
 
@@ -34,7 +34,7 @@ giant speaks plain HTTP to a remote cache: `GET` and `PUT` of `ac/<key>` and `ca
 ships with a small server:
 
 ```bash
-giant cache serve --addr 0.0.0.0:7878 --dir /var/cache/giant --token "$TOKEN"
+giant cache serve --addr 0.0.0.0:7878 --dir /var/cache/giant --token "$CI_TOKEN" --read-token "$DEV_TOKEN"
 ```
 
 Then point the workspace at it:
@@ -44,17 +44,22 @@ Then point the workspace at it:
 remote = "http://cache.internal:7878"
 ```
 
-Clients send `GIANT_CACHE_TOKEN` as a bearer token. `GIANT_REMOTE_CACHE` overrides the URL, and
-an empty value turns the remote off for one run.
+Clients send `GIANT_CACHE_TOKEN` as a bearer token. `--token` allows reading and writing,
+`--read-token` only reading, so a common setup is the write token in CI and the read token on
+laptops. Without `--token`, anyone who can reach the server can read and write.
+
+`GIANT_REMOTE_CACHE` overrides the URL (empty turns the remote off for one run), and
+`GIANT_CACHE_UPLOAD=0` or `1` overrides `upload`.
 
 How it behaves:
 
 - giant checks the local cache first, then the remote, and keeps what it downloads locally.
-- Successful runs are uploaded unless `upload = false`. Setting that makes a machine read-only.
+- Successful runs are uploaded unless `upload = false` or `GIANT_CACHE_UPLOAD=0`. With a read
+  token, set one of those too, or every upload gets refused (with a warning).
 - If the remote is unreachable, giant warns once and carries on with the local cache.
 - The server checks that uploaded file contents match their hash. It can't check that an action
-  result is honest, so anyone with the token can put bad results in the cache. Give the token to
-  CI and people you trust, and keep the server off the public internet.
+  result is honest, so anyone with the write token can put bad results in the cache. Keep that
+  one in CI, and keep the server off the public internet.
 
 The built-in server stores plain files and doesn't evict anything yet. Until it does, something
 like `find /var/cache/giant -type f -mtime +30 -delete` in a cron job works: a missing file is

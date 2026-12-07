@@ -91,8 +91,8 @@ impl Workspace {
         self.root.join(".giant")
     }
 
-    /// The cache store: `[workspace.cache]` settings, `GIANT_REMOTE_CACHE`
-    /// overriding the remote.
+    /// The cache store: `[workspace.cache]` settings, with `GIANT_REMOTE_CACHE`
+    /// and `GIANT_CACHE_UPLOAD` overriding the remote and whether to upload.
     pub fn store(&self) -> Arc<Store> {
         self.store
             .get_or_init(|| {
@@ -100,7 +100,12 @@ impl Workspace {
                 let dir = c.dir.as_ref().map_or_else(Store::default_dir, |d| self.root.join(d));
                 let remote =
                     std::env::var("GIANT_REMOTE_CACHE").ok().or_else(|| c.remote.clone()).filter(|r| !r.is_empty());
-                Arc::new(Store::open(dir, remote, c.upload.unwrap_or(true)))
+                let upload = match std::env::var("GIANT_CACHE_UPLOAD").as_deref() {
+                    Ok("0" | "false") => false,
+                    Ok("1" | "true") => true,
+                    _ => c.upload.unwrap_or(true),
+                };
+                Arc::new(Store::open(dir, remote, upload))
             })
             .clone()
     }

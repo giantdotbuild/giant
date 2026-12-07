@@ -20,7 +20,7 @@ discover = ["//tools/discover.star:helm"]     # extra discoverers for `giant ini
 [workspace.cache]
 dir = ".cache/giant"                         # default: $GIANT_CACHE_DIR or ~/.cache/giant
 remote = "http://cache.internal:7878"        # GIANT_REMOTE_CACHE overrides
-upload = true                                # false: read from the remote, never write
+upload = true                                # false: read only (GIANT_CACHE_UPLOAD overrides)
 
 [workspace.events]
 sinks = ["file://.giant/events.jsonl"]

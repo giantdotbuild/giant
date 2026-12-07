@@ -2,7 +2,7 @@
 //!
 //! It speaks the same layout the client uses (`GET`/`PUT` of `ac/<aa>/<key>.json`
 //! and `cas/<aa>/<hash>`), verifies blob hashes on upload, and optionally
-//! requires a bearer token.
+//! requires bearer tokens: one for reading and writing, one for reading only.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -15,15 +15,21 @@ use crate::files;
 
 const MAX_BODY: u64 = 4 << 30;
 
-pub fn serve(addr: &str, dir: PathBuf, token: Option<String>) -> Result<()> {
+/// Bearer tokens. Without `write`, anyone may read and write.
+pub struct Tokens {
+    pub write: Option<String>,
+    pub read: Option<String>,
+}
+
+pub fn serve(addr: &str, dir: PathBuf, tokens: Tokens) -> Result<()> {
     let listener = TcpListener::bind(addr).with_context(|| format!("binding {addr}"))?;
     eprintln!("serving cache {} on http://{}", dir.display(), listener.local_addr()?);
-    let state = Arc::new((dir, token));
+    let state = Arc::new((dir, tokens));
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
         let state = state.clone();
         std::thread::spawn(move || {
-            if let Err(e) = handle(stream, &state.0, state.1.as_deref()) {
+            if let Err(e) = handle(stream, &state.0, &state.1) {
                 eprintln!("giant cache: {e:#}");
             }
         });
@@ -83,11 +89,13 @@ fn respond(mut stream: &TcpStream, status: &str, body: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn handle(stream: TcpStream, dir: &Path, token: Option<&str>) -> Result<()> {
+fn handle(stream: TcpStream, dir: &Path, tokens: &Tokens) -> Result<()> {
     let req = read_request(&stream)?;
-    if let Some(t) = token
-        && req.auth.as_deref() != Some(&format!("Bearer {t}"))
-    {
+    let sent = |t: &Option<String>| t.as_ref().is_some_and(|t| req.auth.as_deref() == Some(&format!("Bearer {t}")));
+    let can_write = tokens.write.is_none() || sent(&tokens.write);
+    let can_read = can_write || sent(&tokens.read);
+    let allowed = if req.method == "PUT" { can_write } else { can_read };
+    if !allowed {
         return respond(&stream, "401 Unauthorized", b"");
     }
     if !valid_path(&req.path) {
