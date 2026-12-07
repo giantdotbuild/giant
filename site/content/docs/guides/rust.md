@@ -30,9 +30,11 @@ crate = "api"
 ## What the rules look at
 
 The inputs of each task are the crate's directory and those of every local crate it depends on,
-from `cargo metadata`, plus `Cargo.lock`. `cargo_binary` also reads cargo's dep file, so an
-edit to a file the binary doesn't compile is still a hit. `cargo_clippy` adds `clippy.toml`.
-Nested `target/` directories (say, a guest crate that `build.rs` builds) are left out.
+from `cargo metadata`, plus `Cargo.lock`, the workspace's `Cargo.toml`, `.cargo/config.toml` and
+`rust-toolchain.toml`. `cargo_binary` also reads cargo's dep file, so an edit to a `.rs` file the
+binary doesn't compile is still a hit. `cargo_clippy` adds `clippy.toml`. Nested `target/`
+directories (say, a guest crate that `build.rs` builds) are left out. `cargo_binary` needs the
+target directory inside the workspace, so it can cache what's built there.
 
 `cargo_binary` builds with `--release` by default; `profile = "dev"` changes that.
 

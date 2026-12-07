@@ -2,13 +2,18 @@
 #
 # ctx.name, ctx.package, ctx.attrs (the task's extra fields from giant.toml)
 # ctx.read(path), ctx.exists(path), ctx.glob(include, exclude = [])
-# ctx.env(name, default = ""), ctx.run(cmd, inputs = []), ctx.run_json(cmd, inputs = [])
+# ctx.env(name, default = ""), ctx.run(cmd, inputs = [], env = []), ctx.run_json(cmd, inputs = [], env = [])
 # relpath(path): an absolute path as a package-relative (or //) path
+# inside(path): whether an absolute path is inside the workspace
+
+# Files cargo reads besides the crates' own, so changing them invalidates results.
+_CARGO_CONFIG = ["Cargo.toml", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
 
 def _cargo_metadata(ctx):
     return ctx.run_json(
         ["cargo", "metadata", "--format-version=1"],
-        inputs = ["//**/Cargo.toml", "//**/Cargo.lock"],
+        inputs = ["//**/Cargo.toml", "//**/Cargo.lock", "//**/.cargo/config.toml", "//**/.cargo/config"],
+        env = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_HOME"],
     )
 
 def _dirname(path):
@@ -40,8 +45,8 @@ def _cargo_closure(meta, crate):
 
 def _cargo_inputs(meta, crate):
     inputs = [_under(relpath(d)) for d in _cargo_closure(meta, crate)]
-    lock = meta["workspace_root"] + "/Cargo.lock"
-    inputs.append(relpath(lock))
+    root = meta["workspace_root"]
+    inputs.extend([relpath(root + "/" + f) for f in ["Cargo.lock"] + _CARGO_CONFIG])
     # Build output nested in a crate (a guest crate built by build.rs) isn't source.
     inputs.append("!//**/target/**")
     return inputs
@@ -62,7 +67,10 @@ def cargo_binary(ctx):
     meta = _cargo_metadata(ctx)
     if not [t for p in meta["packages"] if p["name"] == crate for t in p["targets"] if t["name"] == bin and "bin" in t["kind"]]:
         fail("crate `{}` has no binary `{}`".format(crate, bin))
-    out = meta["target_directory"] + "/" + dir + "/" + bin
+    target = meta["target_directory"]
+    if not inside(target):
+        fail("cargo's target directory {} is outside the workspace, so giant can't cache its binaries; use a `run` task instead".format(target))
+    out = target + "/" + dir + "/" + bin
     return task(
         description = "cargo build {} ({})".format(bin, dir),
         run = [["cargo", "build"] + flags + ["-p", crate, "--bin", bin]],
@@ -133,8 +141,14 @@ def discover_cargo(ctx):
     """Per crate: a cargo_binary task per binary, cargo_test and cargo_clippy."""
     found = {}
     seen = {}
-    for manifest in ctx.glob(["**/Cargo.toml"]):
-        if manifest in seen:
+    manifests = ctx.glob(["**/Cargo.toml"])
+    # Workspace roots first. A crate under one that isn't a member (a test
+    # fixture, vendored code) is skipped: cargo refuses to read it.
+    roots = [m for m in manifests if "[workspace]" in ctx.read(m)]
+    others = [m for m in manifests if m not in roots]
+    for manifest in roots + others:
+        in_a_root = [r for r in roots if _parent(r) == "" or manifest.startswith(_parent(r) + "/")]
+        if manifest in seen or (manifest in others and in_a_root):
             continue
         meta = ctx.run_json(
             ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest],

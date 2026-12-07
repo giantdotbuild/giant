@@ -337,7 +337,9 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
     Ok((Status::Ok, Some(digest)))
 }
 
-/// Files the dep file lists, limited to declared inputs: a dep file may narrow
+/// The inputs whose contents count after a dep file: the files it lists, and
+/// every input of a kind it doesn't list. A Rust `.d` names `.rs` files, so
+/// `Cargo.toml` and `.cargo/config.toml` always count. A dep file may narrow
 /// the inputs, never extend them.
 fn read_depfile(root: &Path, cwd: &str, depfile: &str, inputs: &BTreeMap<String, String>) -> Result<BTreeSet<String>> {
     let path = root.join(depfile);
@@ -360,6 +362,9 @@ fn read_depfile(root: &Path, cwd: &str, depfile: &str, inputs: &BTreeMap<String,
             read.insert(rel);
         }
     }
+    let ext = |p: &str| Path::new(p).extension().map(|e| e.to_owned());
+    let listed: BTreeSet<_> = read.iter().map(|p| ext(p)).collect();
+    read.extend(inputs.keys().filter(|p| !listed.contains(&ext(p))).cloned());
     Ok(read)
 }
 
@@ -466,5 +471,19 @@ fn pump(r: impl Read, stderr: bool, task: &str, bus: &Bus, log: Option<&Arc<Mute
         let line = String::from_utf8_lossy(&buf).trim_end_matches(['\n', '\r']).to_string();
         bus.emit(Event::Output { task: task.to_string(), line, stderr });
         buf.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depfiles_narrow_only_the_kinds_they_list() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("x.d"), "out: src/a.rs\n").unwrap();
+        let inputs = ["src/a.rs", "src/b.rs", "Cargo.toml"].map(|p| (p.to_string(), String::new())).into();
+        let read = read_depfile(tmp.path(), "", "x.d", &inputs).unwrap();
+        assert_eq!(read, ["Cargo.toml", "src/a.rs"].map(String::from).into());
     }
 }

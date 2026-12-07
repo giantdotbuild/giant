@@ -32,18 +32,20 @@ A rule returns one `task(...)` or a list of them.
 | `ctx.glob(include, exclude = [])` | Matching files, relative to the package |
 | `ctx.env(name, default = "")` | An environment variable |
 | `ctx.which(name)` | Whether a program is on `PATH` |
-| `ctx.run(cmd, inputs = [])` | Run a command in the package directory and return stdout |
-| `ctx.run_json(cmd, inputs = [])` | The same, parsed as JSON (a stream of JSON values becomes a list) |
+| `ctx.run(cmd, inputs = [], env = [])` | Run a command in the package directory and return stdout |
+| `ctx.run_json(cmd, inputs = [], env = [])` | The same, parsed as JSON (a stream of JSON values becomes a list) |
 
 Paths are relative to the package; `//` makes them workspace-relative. Everything `ctx` reads is
 recorded, and a rule only runs again when something it read changes. `ctx.run` results are cached
-on the command and the content of `inputs`.
+on the command, the content of `inputs`, the workspace path, `PATH`, and the values of the variables
+named in `env` (say `["CARGO_TARGET_DIR"]`).
 
 ## Other globals
 
 | Name | |
 |---|---|
 | `relpath(path)` | An absolute path inside the workspace, as a package-relative path. Useful with paths tools print, like `cargo metadata`'s |
+| `inside(path)` | Whether an absolute path is inside the workspace, so `relpath` would work |
 | `fail(msg)` | Stop with an error. `giant init` reports rule tasks that fail as broken |
 | `struct`, `json`, `map`, `filter`, `print` | As in Starlark's standard library |
 

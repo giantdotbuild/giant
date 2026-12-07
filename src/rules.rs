@@ -54,10 +54,27 @@ def giant_make_ctx(name, package, attrs):
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Read {
-    File { path: String, hash: Option<String> },
-    Glob { include: Vec<String>, exclude: Vec<String>, hash: String },
-    Env { name: String, hash: Option<String> },
-    Run { key: String, cmd: Vec<String>, cwd: String, inputs: Vec<String> },
+    File {
+        path: String,
+        hash: Option<String>,
+    },
+    Glob {
+        include: Vec<String>,
+        exclude: Vec<String>,
+        hash: String,
+    },
+    Env {
+        name: String,
+        hash: Option<String>,
+    },
+    Run {
+        key: String,
+        cmd: Vec<String>,
+        cwd: String,
+        inputs: Vec<String>,
+        #[serde(default)]
+        env: Vec<String>,
+    },
 }
 
 /// What a rule returns. Same field names as a TOML task.
@@ -163,11 +180,12 @@ impl Recorder {
         Ok(rel)
     }
 
-    fn run(&self, cmd: &[String], inputs: &[String]) -> Result<Vec<u8>> {
+    fn run(&self, cmd: &[String], inputs: &[String], env: &[String]) -> Result<Vec<u8>> {
         let (prog, args) = cmd.split_first().context("run: empty command")?;
         let inputs = self.ws_paths(inputs)?;
-        let key = run_key(&self.root, &self.hasher, cmd, &self.pkg, &inputs)?;
-        self.record(Read::Run { key: key.clone(), cmd: cmd.to_vec(), cwd: self.pkg.clone(), inputs });
+        let key = run_key(&self.root, &self.hasher, cmd, &self.pkg, &inputs, env)?;
+        let env = env.to_vec();
+        self.record(Read::Run { key: key.clone(), cmd: cmd.to_vec(), cwd: self.pkg.clone(), inputs, env });
         if let Some(stdout) =
             self.store.get_action(&key).and_then(|r| r.log).and_then(|h| self.store.read_blob(&h).ok())
         {
@@ -187,13 +205,22 @@ impl Recorder {
     }
 }
 
-fn run_key(root: &Path, hasher: &Hasher, cmd: &[String], cwd: &str, inputs: &[String]) -> Result<String> {
+/// `env` names variables whose values count, beyond PATH.
+fn run_key(
+    root: &Path,
+    hasher: &Hasher,
+    cmd: &[String],
+    cwd: &str,
+    inputs: &[String],
+    env: &[String],
+) -> Result<String> {
     let files = files::hash_all(hasher, &Globs::new(inputs, &[])?.walk(root, true)?)?;
     let mut h = blake3::Hasher::new();
     h.update(b"giant-rule-run-v2");
     // Outputs like `cargo metadata`'s hold absolute paths, and PATH picks the tool.
-    let path = std::env::var("PATH").unwrap_or_default();
-    h.update(&serde_json::to_vec(&(root, path, cmd, cwd, files))?);
+    let env: Vec<_> =
+        std::iter::once("PATH").chain(env.iter().map(String::as_str)).map(|n| (n, std::env::var(n).ok())).collect();
+    h.update(&serde_json::to_vec(&(root, env, cmd, cwd, files))?);
     Ok(h.finalize().to_hex().to_string())
 }
 
@@ -225,6 +252,11 @@ fn primitives(builder: &mut GlobalsBuilder) {
         let r = recorder(eval)?;
         let rel = r.observe_file(path)?;
         std::fs::read_to_string(r.root.join(&rel)).with_context(|| format!("read: {path}"))
+    }
+
+    /// Whether an absolute path is inside the workspace.
+    fn inside(path: &str, eval: &mut Evaluator) -> anyhow::Result<bool> {
+        Ok(recorder(eval)?.ws_path(path).is_ok())
     }
 
     /// An absolute path inside the workspace, as a package-relative (or `//`) path.
@@ -267,13 +299,14 @@ fn primitives(builder: &mut GlobalsBuilder) {
     }
 
     /// Run a command in the package directory and return its stdout. Cached
-    /// on the command and the hashes of `inputs`.
+    /// on the command, the hashes of `inputs`, PATH and the variables in `env`.
     fn run(
         cmd: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] inputs: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] env: UnpackList<String>,
         eval: &mut Evaluator,
     ) -> anyhow::Result<String> {
-        let out = recorder(eval)?.run(&cmd.items, &inputs.items)?;
+        let out = recorder(eval)?.run(&cmd.items, &inputs.items, &env.items)?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
@@ -281,9 +314,10 @@ fn primitives(builder: &mut GlobalsBuilder) {
     fn run_json<'v>(
         cmd: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] inputs: UnpackList<String>,
+        #[starlark(require = named, default = UnpackList::default())] env: UnpackList<String>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let out = recorder(eval)?.run(&cmd.items, &inputs.items)?;
+        let out = recorder(eval)?.run(&cmd.items, &inputs.items, &env.items)?;
         Ok(eval.heap().alloc(parse_json(&out)?))
     }
 
@@ -403,8 +437,8 @@ impl Rules {
                 .and_then(|g| g.walk(&self.root, true))
                 .is_ok_and(|list| glob_hash(&list) == *hash),
             Read::Env { name, hash } => env_hash(name) == *hash,
-            Read::Run { key, cmd, cwd, inputs } => {
-                run_key(&self.root, &self.hasher, cmd, cwd, inputs).is_ok_and(|k| k == *key)
+            Read::Run { key, cmd, cwd, inputs, env } => {
+                run_key(&self.root, &self.hasher, cmd, cwd, inputs, env).is_ok_and(|k| k == *key)
             }
         })
     }

@@ -69,7 +69,7 @@ run = "cargo build --release"
 | `shell` | Overrides the workspace shell |
 | `inputs` | Makes the task cached. Globs, `!excludes` and `$VARS` |
 | `outputs` | Files and directories the task produces, restored on a cache hit |
-| `depfile` | A Make-style dep file the command writes, to narrow `inputs` |
+| `depfile` | A Make-style dep file the command writes, to narrow `inputs`. It narrows only the file types it lists |
 | `cache` | `false` to always run, even with inputs or a rule that caches; for live or flaky tests |
 | `interactive` | Attach the terminal and run alone |
 | `cpus` | `-j` slots the task takes: a number, or `"all"` to run alone |

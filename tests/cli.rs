@@ -1006,3 +1006,29 @@ fn sccache_server_lives_as_long_as_the_run() {
     let port = out.stdout.split("][").nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
     assert!(std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_err(), "server outlived the run");
 }
+
+#[test]
+fn cargo_rules_follow_workspace_config() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("Cargo.toml", "[workspace]\nmembers = ['crates/x']\nresolver = '3'\n"),
+        ("crates/x/Cargo.toml", "[package]\nname = 'x'\nedition = '2024'\n"),
+        ("crates/x/src/main.rs", "fn main() { println!(\"x\"); }\n#[test]\nfn t() {}\n"),
+        // Not a member: cargo refuses to read it, and discovery skips it.
+        ("tests/fixtures/f/Cargo.toml", "[package]\nname = 'f'\nedition = '2024'\n"),
+        ("tests/fixtures/f/src/lib.rs", ""),
+    ]);
+    let init = p.run(&["init"]).ok();
+    assert!(!init.stderr.contains("failed"), "{}", init.all());
+    assert!(p.read("crates/x/giant.toml").contains("cargo_test"), "{}", init.all());
+
+    p.run(&["//crates/x:test"]).ok();
+    assert!(p.run(&["//crates/x:test"]).ok().stderr.contains("up to date"));
+    p.write("Cargo.toml", "[workspace]\nmembers = ['crates/x']\nresolver = '3'\n[profile.dev]\nopt-level = 1\n");
+    let out = p.run(&["//crates/x:test"]).ok();
+    assert!(!out.stderr.contains("up to date"), "{}", out.all());
+
+    let outside = tempfile::tempdir().unwrap();
+    let out = Run::from(p.cmd(&["//crates/x:x"]).env("CARGO_TARGET_DIR", outside.path()).output().unwrap());
+    assert!(out.stderr.contains("outside the workspace, so giant can't cache"), "{}", out.all());
+}
