@@ -39,9 +39,9 @@ Your task wins when its name matches a built-in command. `giant --builtin log bu
 built-in, and `giant list` points it out when a task shadows a command.
 
 While several tasks run, a live status shows each one with its latest output line, and only
-failing tasks print their output. Off a terminal (CI, scripts, agents) you get a line per task plus the end of each failing task's
-output, so logs stay short; `giant log <task>` has the rest. `--stream` or `-v` prints everything
-as it comes instead. A lone task, or one marked `interactive`, gets the terminal.
+failing tasks print their output. Off a terminal (CI, scripts, agents) you get a line per task
+plus the end of each failing task's output, so logs stay short; `giant log <task>` has the rest.
+`--stream` or `-v` prints everything as it comes instead. A lone task, or one marked `interactive`, gets the terminal.
 
 ## Global flags
 
@@ -100,7 +100,7 @@ uncommitted and untracked files. Names filter the result, and `--run` runs them:
 $ giant affected --since origin/main test --run
 ```
 
-See [CI](@/docs/guides/ci.md#only-what-changed) for exactly what counts as affected.
+See [CI](@/docs/guides/ci.md#only-what-changed) for what counts as affected.
 
 ## cache
 

@@ -18,7 +18,6 @@
   --accent: #E4572E;
   --accent-ink: #B4401A;
   --accent-tint: #FCEEE8;
-  --hero-word: #ECECE6;
   --terminal-bg: #1C1D20;
   --terminal-text: #E8E8E3;
   --terminal-dim: #8A8D92;
@@ -35,7 +34,6 @@
   --h1-docs: 48px;
   --h2-marketing: clamp(30px, 3.4vw, 42px);
   --h2-docs: 26px;
-  --hero-word-size: clamp(140px, 24vw, 380px);
 
   /* shape & space */
   --radius-control: 8px;
@@ -175,25 +173,6 @@ img, svg { max-width: 100%; }
 }
 .copy:hover { color: var(--ink); }
 .copy[data-copied]::after { content: "Copied"; position: absolute; font: 12px var(--font-sans); transform: translateY(-30px); color: var(--ink-3); }
-
-.giant { margin-top: 56px; overflow: hidden; }
-.giant .wrap { position: relative; }
-.giant-word {
-  /* Reserve the word's height up front so the hero doesn't jump when the font loads. */
-  height: calc(var(--hero-word-size) * 0.8);
-  font-size: var(--hero-word-size);
-  font-weight: 900;
-  font-stretch: 125%;
-  line-height: 0.74;
-  letter-spacing: -0.045em;
-  white-space: nowrap;
-  margin-left: 84px;
-  padding-top: 0.06em;
-  color: var(--hero-word);
-  user-select: none;
-}
-.giant-figure { position: absolute; left: calc(var(--gutter) + 4px); bottom: 0; }
-.ground { border-top: 1px solid var(--border-strong); }
 
 /* Sections */
 .section { padding-top: var(--section-gap); }
@@ -405,7 +384,6 @@ img, svg { max-width: 100%; }
 .pager strong { display: block; margin-top: 2px; font-weight: 600; }
 
 @media (max-width: 640px) {
-  .giant-word { margin-left: 44px; }
   .cta { padding: 32px 24px; }
   .prose h1 { font-size: 38px; }
   .docs-header { padding: 12px 20px; }

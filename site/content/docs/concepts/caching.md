@@ -50,7 +50,7 @@ always excluded. Files ignored by `.gitignore` are skipped when a glob finds the
 Arguments work in patterns too. `outputs = ["target/{{profile}}/app"]` keeps each profile's
 output in its own place, and each is cached separately.
 
-## Outputs are restored exactly
+## Restoring outputs
 
 Declared outputs must exist after a successful run. On a cache hit, missing or modified outputs
 are restored, and files under the outputs that the cached run didn't produce are removed, so it

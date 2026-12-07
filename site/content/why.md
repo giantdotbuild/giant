@@ -22,18 +22,19 @@ when those files change.
 
 ## What it cares about
 
-**Five minutes to get going.** `giant init` finds your crates, Go binaries, npm scripts,
-Dockerfiles and flakes, or wraps an existing justfile or Makefile. You can be running tasks before
-you've read any of this.
+Getting started should take minutes. `giant init` finds your crates, Go binaries, npm scripts,
+Dockerfiles and flakes, or wraps an existing justfile or Makefile, so you can run tasks before
+reading any of this.
 
-**Fast when nothing changed.** Listing tasks takes a couple of milliseconds, and a run where
-everything is up to date mostly costs the time it takes to hash what changed.
+It should be fast when nothing changed. Listing tasks takes a couple of milliseconds, and a run
+where everything is up to date mostly costs the time it takes to hash what changed.
 
-**Using your tools as they are.** A Rust task runs `cargo build`, a Go task runs `go build`. giant
+It uses your tools as they are. A Rust task runs `cargo build`, a Go task runs `go build`. giant
 decides whether to run them at all and leaves incremental compilation to them.
 
-**Opt-in rigor.** A task without `inputs` behaves like a just recipe. Add `inputs` and `outputs`
-and it's cached and restorable. Use a rule and the inputs are worked out for you.
+Caching is something you add per task. A task without `inputs` behaves like a just recipe. Add
+`inputs` and `outputs` and it's cached and restorable. Use a rule and the inputs are worked out
+for you.
 
 ## Who it's for
 

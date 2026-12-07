@@ -51,6 +51,9 @@ restore, and Docker's layer cache already skips unchanged steps. Nix has its own
 giant adds is ordering: a Dockerfile with `COPY target/release/api /usr/bin/` makes the image
 task depend on the `api` binary task, so it builds first.
 
+To skip an image that's already in a registry, add an
+[`exists` check](@/docs/concepts/caching.md#results-kept-elsewhere).
+
 ## Your own discoverers
 
 For what giant doesn't know about (Helm charts, Terraform modules), a discoverer is a Starlark
