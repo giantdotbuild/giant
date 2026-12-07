@@ -13,6 +13,8 @@ From a clone of the repo:
 cargo install --path . --locked
 ```
 
+Or with Nix, `nix profile install .` (or `nix run . -- --help` to try it first).
+
 Shell completion is worth setting up early, since it completes task names with their
 descriptions:
 

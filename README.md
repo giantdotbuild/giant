@@ -35,11 +35,13 @@ just and make.
 
 ## 🚀 Quick start
 
-There are no releases yet, so build from source (Rust 1.85+):
+There are no releases yet, so build from a clone, with Rust 1.85+:
 
 ```bash
 cargo install --path . --locked
 ```
+
+If you happen to use Nix, there's a flake: `nix profile install .`
 
 Then, in a project:
 
