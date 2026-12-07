@@ -143,8 +143,11 @@ pub fn substitute_list(argv: &[String], vars: &[(String, Vec<String>)], raw: &[(
 fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)], quote: bool) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
+    let mut quotes = Quotes::None;
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
+        quotes = quotes.after(&rest[..start]);
+        let context = if quote { quotes } else { Quotes::None };
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else {
             out.push_str(&rest[start..]);
@@ -152,9 +155,15 @@ fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)]
         };
         let name = after[..end].trim();
         if let Some((_, vals)) = vars.iter().find(|(n, _)| n == name) {
-            out.push_str(&if quote { shell_words::join(vals) } else { vals.join(" ") });
+            out.push_str(&match context {
+                Quotes::None if quote => shell_words::join(vals),
+                _ => context.escape(&vals.join(" ")),
+            });
         } else if let Some((_, v)) = raw.iter().find(|(n, _)| *n == name) {
-            out.push_str(if quote { shell_words::quote(v) } else { v.into() }.as_ref());
+            out.push_str(&match context {
+                Quotes::None if quote => shell_words::quote(v).into_owned(),
+                _ => context.escape(v),
+            });
         } else if is_name(name) {
             bail!("unknown variable `{{{{{name}}}}}`");
         } else {
@@ -165,6 +174,50 @@ fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)]
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// Which quotes a shell script is inside, so far.
+#[derive(Clone, Copy, PartialEq)]
+enum Quotes {
+    None,
+    Single,
+    Double,
+}
+
+impl Quotes {
+    fn after(mut self, text: &str) -> Quotes {
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            self = match (self, c) {
+                (Quotes::Single, '\'') => Quotes::None,
+                (Quotes::Single, _) => self,
+                (_, '\\') => {
+                    chars.next();
+                    self
+                }
+                (Quotes::None, '\'') => Quotes::Single,
+                (Quotes::None, '"') => Quotes::Double,
+                (Quotes::Double, '"') => Quotes::None,
+                _ => self,
+            };
+        }
+        self
+    }
+
+    /// A value made literal inside these quotes (unquoted: as is).
+    fn escape(self, v: &str) -> String {
+        match self {
+            Quotes::None => v.to_string(),
+            Quotes::Single => v.replace('\'', r"'\''"),
+            Quotes::Double => v.chars().fold(String::with_capacity(v.len()), |mut s, c| {
+                if matches!(c, '$' | '`' | '\\' | '"') {
+                    s.push('\\');
+                }
+                s.push(c);
+                s
+            }),
+        }
+    }
 }
 
 /// Does a script refer to its positional parameters (`$1`, `${2}`, `$@`, `$*`, `$#`)?
@@ -281,6 +334,23 @@ mod tests {
         assert!(substitute("{{nope}}", &vars, &raw, true).is_err());
         assert_eq!(substitute("tpl '{{ .Name }}'", &vars, &raw, true).unwrap(), "tpl '{{ .Name }}'");
         assert_eq!(substitute("awk '{print}' {{", &vars, &raw, true).unwrap(), "awk '{print}' {{");
+    }
+
+    #[test]
+    fn values_stay_literal_in_any_quotes() {
+        let evil = r#"$(echo PWNED) `echo PWNED` "q" \ 's' $HOME"#;
+        let vars = vec![("v".to_string(), s(&[evil]))];
+        for (script, want) in [
+            ("printf %s {{v}}", evil.to_string()),
+            (r#"printf %s "<{{v}}>""#, format!("<{evil}>")),
+            ("printf %s '<{{v}}>'", format!("<{evil}>")),
+            (r#"printf %s "\"" {{v}}"#, format!("\"{evil}")),
+            (r#"printf %s "it's" "{{v}}""#, format!("it's{evil}")),
+        ] {
+            let script = substitute(script, &vars, &[], true).unwrap();
+            let out = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{script}");
+        }
     }
 
     fn lookup(name: &str) -> Option<String> {

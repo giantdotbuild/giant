@@ -80,7 +80,8 @@ args = ["env", "region=eu-north-1", "*extra"]
 run = "deploy --env {{env}} --region {{region}} {{extra}}"
 ```
 
-`{{name}}` is replaced with the shell-quoted value, so values with spaces are fine. Unknown names
+`{{name}}` is replaced with the value, quoted for the shell, so values with spaces or `$` are
+fine, also inside `"..."` or `'...'` (`echo "Hello {{name}}"`). Unknown names
 are an error, but anything else in braces (Go and Helm templates' `{{ .Values }}`) is left alone.
 If you've used just, this is its syntax, borrowed with thanks.
 
