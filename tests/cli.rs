@@ -1032,3 +1032,27 @@ fn cargo_rules_follow_workspace_config() {
     let out = Run::from(p.cmd(&["//crates/x:x"]).env("CARGO_TARGET_DIR", outside.path()).output().unwrap());
     assert!(out.stderr.contains("outside the workspace, so giant can't cache"), "{}", out.all());
 }
+
+#[test]
+fn go_binary_follows_locally_replaced_modules() {
+    if !std::env::split_paths(&std::env::var_os("PATH").unwrap()).any(|d| d.join("go").is_file()) {
+        eprintln!("skipped: no go on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("app/giant.toml", "[task.app]\nrule = 'go_binary'\n"),
+        (
+            "app/go.mod",
+            "module example.com/app\ngo 1.22\nrequire example.com/lib v0.0.0\nreplace example.com/lib => ../lib\n",
+        ),
+        ("app/main.go", "package main\nimport (\"fmt\"; \"example.com/lib\")\nfunc main() { fmt.Println(lib.V()) }\n"),
+        ("lib/go.mod", "module example.com/lib\ngo 1.22\n"),
+        ("lib/lib.go", "package lib\nfunc V() string { return \"one\" }\n"),
+    ]);
+    let build = || Run::from(p.cmd(&["//app:app"]).env("CGO_ENABLED", "0").output().unwrap()).ok();
+    build();
+    p.write("lib/lib.go", "package lib\nfunc V() string { return \"two\" }\n");
+    let out = build();
+    assert!(!out.stderr.contains("up to date"), "{}", out.all());
+}

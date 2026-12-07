@@ -105,12 +105,16 @@ def go_binary(ctx):
     out = ctx.attrs.get("out", "bin/" + ctx.name)
     listed = ctx.run_json(
         ["go", "list", "-json", "-deps", pkg],
-        inputs = ["//**/*.go", "//**/go.mod", "//**/go.sum"],
+        inputs = ["//**/*.go", "//**/go.mod", "//**/go.sum", "//**/go.work", "//**/go.work.sum"],
+        env = ["GOFLAGS", "GOWORK", "GOOS", "GOARCH", "CGO_ENABLED"],
     )
-    inputs = []
+    inputs = ctx.glob(["//**/go.work", "//**/go.work.sum"])
     for p in listed:
         module = p.get("Module") or {}
-        if p.get("Standard") or not module.get("Main"):
+        # Main modules, and modules replaced by a directory in the workspace.
+        module = module.get("Replace") or module
+        dir = module.get("Dir")
+        if p.get("Standard") or not (dir and inside(dir)):
             continue
         for key in ["GoFiles", "CgoFiles", "CFiles", "HFiles", "SFiles", "EmbedFiles"]:
             inputs.extend([relpath(p["Dir"] + "/" + f) for f in p.get(key) or []])
