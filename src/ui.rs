@@ -61,7 +61,7 @@ pub struct Terminal {
     width: usize,
     reasons: HashMap<String, String>,
     tails: HashMap<String, VecDeque<String>>,
-    failures: Vec<(String, Option<String>)>,
+    failures: Vec<String>,
     tasks: usize,
 }
 
@@ -100,7 +100,6 @@ impl Sink for Terminal {
         let mut err = std::io::stderr().lock();
         match e {
             Event::BuildStarted { tasks, .. } => self.tasks = *tasks,
-            Event::TaskStarted { .. } => {}
             Event::Command { task, command } => {
                 if self.verbosity >= Verbosity::Verbose || (!self.prefix && self.verbosity == Verbosity::Normal) {
                     let mut lines = command.trim().lines();
@@ -122,7 +121,7 @@ impl Sink for Terminal {
                     }
                 }
             }
-            Event::CacheHit { .. } => {}
+            Event::TaskStarted { .. } | Event::CacheHit { .. } => {}
             Event::Output { task, line, stderr } => {
                 let tail = self.tails.entry(task.clone()).or_default();
                 if tail.len() == TAIL_LINES {
@@ -152,7 +151,7 @@ impl Sink for Terminal {
                     Status::Cached => format!("{} {name} {}", s.cyan("≡"), s.dim("cached")),
                     Status::Fresh => format!("{} {name} {}", s.cyan("≡"), s.dim("up to date")),
                     Status::Failed => {
-                        self.failures.push((task.clone(), error.clone()));
+                        self.failures.push(task.clone());
                         let why = match (error, exit_code) {
                             (Some(e), _) => e.clone(),
                             _ if crate::signals::interrupted() => "interrupted".into(),
@@ -171,7 +170,7 @@ impl Sink for Terminal {
                 // When output was interleaved, repeat the end of each failed
                 // task's output so the cause isn't buried.
                 if self.prefix {
-                    for (task, _) in &self.failures {
+                    for task in &self.failures {
                         if let Some(tail) = self.tails.get(task).filter(|t| !t.is_empty()) {
                             let _ = writeln!(
                                 err,

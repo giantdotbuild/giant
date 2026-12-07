@@ -179,8 +179,7 @@ fn first_word(argv: &[String]) -> Option<usize> {
 /// name would find it (the current package or the root)?
 fn is_task_name(dir: &Path, name: &str) -> bool {
     let Ok(ws) = Workspace::discover(dir) else { return false };
-    let Ok(ctx) = ws.context_package(dir) else { return false };
-    ws.resolve(&crate::label::TaskRef::Name(name.to_string()), &ctx, None, true).is_ok()
+    ws.context_package(dir).is_ok_and(|ctx| is_task(&ws, &ctx, name))
 }
 
 /// The value of `-C`/`--dir` among `flags`, in any of its spellings.
@@ -291,7 +290,7 @@ fn parse_requests(ws: &Workspace, ctx: &str, words: &[String]) -> Result<Vec<(La
         if w == "--" {
             bail!("`--` must follow a task name");
         }
-        let labels = ws.resolve(&label::parse_ref(w, ctx)?, ctx, None, true)?;
+        let labels = resolve(ws, ctx, w)?;
         let task = ws.task(&labels[0])?;
         let params = args::parse_spec(&task.args).with_context(|| format!("in {}", labels[0]))?;
         let rest = &words[i..];
@@ -313,8 +312,12 @@ fn parse_requests(ws: &Workspace, ctx: &str, words: &[String]) -> Result<Vec<(La
     Ok(out)
 }
 
+fn resolve(ws: &Workspace, ctx: &str, word: &str) -> Result<Vec<Label>> {
+    ws.resolve(&label::parse_ref(word, ctx)?, ctx, None, true)
+}
+
 fn is_task(ws: &Workspace, ctx: &str, word: &str) -> bool {
-    label::parse_ref(word, ctx).is_ok_and(|r| ws.resolve(&r, ctx, None, true).is_ok())
+    resolve(ws, ctx, word).is_ok()
 }
 
 fn prepare(ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Result<(Plan, Vec<Job>)> {
@@ -403,7 +406,7 @@ fn complete(cwd: &Path) {
 fn watch(cli: &Cli, cwd: &Path, words: &[String]) -> Result<i32> {
     let style = Style::detect();
     let mut root = cwd.to_path_buf();
-    let mut patterns = (vec![format!("**/{}", crate::config::FILE_NAME)], Vec::new());
+    let mut patterns = crate::watch::patterns(&[]);
     loop {
         let round = || -> Result<(PathBuf, crate::watch::Patterns)> {
             let ws = Workspace::discover(cwd)?;
@@ -491,7 +494,7 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
 }
 
 fn resolve_one(ws: &Workspace, ctx: &str, task: &str) -> Result<Label> {
-    let labels = ws.resolve(&label::parse_ref(task, ctx)?, ctx, None, true)?;
+    let labels = resolve(ws, ctx, task)?;
     match labels.as_slice() {
         [l] => Ok(l.clone()),
         _ => bail!("`{task}` matches {} tasks; name one", labels.len()),

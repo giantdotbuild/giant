@@ -47,10 +47,6 @@ struct Outcome {
     digest: Option<String>,
 }
 
-struct Failure {
-    exit_code: Option<i32>,
-}
-
 enum State {
     Pending,
     Running,
@@ -68,7 +64,8 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
 
     let mut state: Vec<State> = (0..n).map(|_| State::Pending).collect();
     let mut jobs: Vec<Option<Job>> = jobs.into_iter().map(Some).collect();
-    let (tx, rx) = mpsc::channel::<(usize, Result<Outcome, Failure>)>();
+    // A failure carries the task's exit code.
+    let (tx, rx) = mpsc::channel::<(usize, Result<Outcome, Option<i32>>)>();
     let mut running = 0usize;
     let mut interactive_running = false;
     let mut aborted = false;
@@ -127,10 +124,10 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                 }
                 state[i] = State::Done { ok: true, digest: o.digest };
             }
-            Err(f) => {
+            Err(code) => {
                 failed += 1;
                 if exit_code == 0 {
-                    exit_code = f.exit_code.filter(|c| *c != 0).unwrap_or(1);
+                    exit_code = code.filter(|c| *c != 0).unwrap_or(1);
                 }
                 aborted = true;
                 state[i] = State::Done { ok: false, digest: None };
@@ -163,14 +160,16 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
     if let Err(e) = ctx.hasher.save() {
         eprintln!("giant: warning: saving stat cache: {e:#}");
     }
-    match (ok, interrupted()) {
-        (_, true) => 130,
-        (true, false) => 0,
-        (false, false) => exit_code.max(1),
+    if interrupted() {
+        130
+    } else if ok {
+        0
+    } else {
+        exit_code.max(1)
     }
 }
 
-fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Result<Outcome, Failure> {
+fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Result<Outcome, Option<i32>> {
     let task = job.label.to_string();
     let start = Instant::now();
     if job.steps.is_empty() {
@@ -195,7 +194,7 @@ fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Resu
                 None => (None, Some(format!("{e:#}"))),
             };
             ctx.bus.emit(Event::TaskFinished { task, status: Status::Failed, exit_code, duration_ms, error });
-            Err(Failure { exit_code })
+            Err(exit_code)
         }
     }
 }
@@ -221,13 +220,11 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
     let last = LastRun::load(&ctx.state_dir, &job.label);
 
     if !ctx.force {
-        let mut hit = ctx.store.get_action(&key).map(|r| (r, false));
         let read = last.as_ref().and_then(|l| l.read.clone());
-        if hit.is_none()
-            && let Some(read) = &read
-        {
-            hit = ctx.store.get_action(&parts.narrowed(read).key()).map(|r| (r, true));
-        }
+        let hit = ctx.store.get_action(&key).map(|r| (r, false)).or_else(|| {
+            let narrowed = parts.narrowed(read.as_ref()?).key();
+            ctx.store.get_action(&narrowed).map(|r| (r, true))
+        });
         if let Some((result, narrowed)) = hit {
             let restored = restore(ctx, job, &result)?;
             ctx.bus.emit(Event::CacheHit { task: task.clone(), key: key.clone(), restored, narrowed });
@@ -314,14 +311,13 @@ fn restore(ctx: &Ctx, job: &Job, result: &ActionResult) -> Result<usize> {
     Ok(restored)
 }
 
-pub fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Vec<OutputFile>> {
+fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Vec<OutputFile>> {
     for p in patterns {
         if !files::has_glob(p) && !root.join(p).exists() {
             bail!("declared output `{p}` was not produced");
         }
     }
-    let globs = Globs::new(patterns, &[])?;
-    globs
+    Globs::new(patterns, &[])?
         .walk(root, false)?
         .into_iter()
         .map(|path| {

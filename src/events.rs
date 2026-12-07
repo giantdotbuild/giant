@@ -1,7 +1,7 @@
 //! The event stream. Every UI, log file and integration is a consumer of it,
 //! including the built-in terminal output.
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -148,7 +148,7 @@ pub fn open_sink(spec: &str, root: &Path) -> Result<Box<dyn Sink>> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let file: File = OpenOptions::new()
+    let file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)

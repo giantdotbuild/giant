@@ -87,7 +87,7 @@ impl Store {
             auth: std::env::var("GIANT_CACHE_TOKEN").ok().filter(|t| !t.is_empty()).map(|t| format!("Bearer {t}")),
             warned: Default::default(),
             agent: ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(30)))
+                .timeout_global(Some(Duration::from_secs(30)))
                 .http_status_as_error(false)
                 .build()
                 .into(),

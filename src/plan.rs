@@ -21,7 +21,6 @@ pub struct Node {
 
 pub struct Plan {
     pub nodes: Vec<Node>,
-    pub roots: Vec<usize>,
 }
 
 type NodeKey = (Label, Vec<String>);
@@ -36,11 +35,11 @@ impl Plan {
                 roots.push(idx);
             }
         }
-        let mut plan = Plan { nodes: b.nodes, roots };
+        let mut plan = Plan { nodes: b.nodes };
         // Tasks named on the command line run in the order given, unless that
         // would contradict their own dependencies.
-        for w in 1..plan.roots.len() {
-            let (prev, cur) = (plan.roots[w - 1], plan.roots[w]);
+        for w in roots.windows(2) {
+            let (prev, cur) = (w[0], w[1]);
             if !plan.reaches(prev, cur) {
                 plan.nodes[cur].after.push(prev);
             }

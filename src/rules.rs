@@ -280,18 +280,9 @@ fn globals() -> Globals {
     .build()
 }
 
-/// Rule source files, with everything they `load`.
-#[derive(Default)]
-struct Sources {
-    /// (module id, source) in load order; the entry file is last.
-    files: Vec<(String, String)>,
-}
-
-impl Sources {
-    fn identity(&self) -> String {
-        files::hash_bytes(&serde_json::to_vec(&self.files).expect("sources serialize"))
-    }
-}
+/// Rule source files with everything they `load`: (module id, source) in
+/// load order; the entry file is last.
+type Sources = Vec<(String, String)>;
 
 impl Rules {
     pub fn new(root: PathBuf, state_dir: PathBuf, store: Arc<Store>, hasher: Arc<Hasher>) -> Rules {
@@ -322,7 +313,7 @@ impl Rules {
     }
 
     fn collect_sources(&self, id: &str, out: &mut Sources, stack: &mut Vec<String>) -> Result<()> {
-        if out.files.iter().any(|(f, _)| f == id) {
+        if out.iter().any(|(f, _)| f == id) {
             return Ok(());
         }
         if stack.iter().any(|s| s == id) {
@@ -335,7 +326,7 @@ impl Rules {
             self.collect_sources(&resolve_load(id, load.module_id)?, out, stack)?;
         }
         stack.pop();
-        out.files.push((id.to_string(), src));
+        out.push((id.to_string(), src));
         Ok(())
     }
 
@@ -346,7 +337,8 @@ impl Rules {
         let mut sources = Sources::default();
         self.collect_sources(&module_id, &mut sources, &mut Vec::new())?;
         let attrs = serde_json::to_value(&cfg.attrs)?;
-        let key = files::hash_bytes(&serde_json::to_vec(&(sources.identity(), &func, label, &attrs))?);
+        let sources_hash = files::hash_bytes(&serde_json::to_vec(&sources)?);
+        let key = files::hash_bytes(&serde_json::to_vec(&(sources_hash, &func, label, &attrs))?);
 
         let memo_path = self.memo_path(label);
         let memo: Option<Memo> = std::fs::read(&memo_path).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -399,7 +391,7 @@ impl Rules {
         };
         // Dependencies first, frozen so later modules can load them.
         let mut frozen: BTreeMap<String, FrozenModule> = BTreeMap::new();
-        let ((id, src), deps) = sources.files.split_last().context("no rule sources")?;
+        let ((id, src), deps) = sources.split_last().context("no rule sources")?;
         for (id, src) in deps {
             let m = eval_module(id, src, &globals, &frozen, &rec, None)?;
             frozen.insert(id.clone(), m.context("module frozen")?);
@@ -490,16 +482,16 @@ fn resolve_load(from: &str, target: &str) -> Result<String> {
 /// Fields set in giant.toml win over the rule's; deps and env are combined.
 fn merge(cfg: &TaskConfig, rule: RuleTask) -> TaskConfig {
     let mut out = cfg.clone();
-    out.description = cfg.description.clone().or(rule.description);
-    out.run = cfg.run.clone().or(rule.run);
-    out.inputs = cfg.inputs.clone().or(rule.inputs);
+    out.description = out.description.or(rule.description);
+    out.run = out.run.or(rule.run);
+    out.inputs = out.inputs.or(rule.inputs);
     if out.outputs.is_empty() {
         out.outputs = rule.outputs;
     }
-    out.depfile = cfg.depfile.clone().or(rule.depfile);
-    out.dir = cfg.dir.clone().or(rule.dir);
-    out.deps = rule.deps.into_iter().chain(cfg.deps.iter().cloned()).collect();
-    out.env = rule.env.into_iter().chain(cfg.env.clone()).collect();
+    out.depfile = out.depfile.or(rule.depfile);
+    out.dir = out.dir.or(rule.dir);
+    out.deps = rule.deps.into_iter().chain(out.deps).collect();
+    out.env = rule.env.into_iter().chain(out.env).collect();
     out.rule = None;
     out.attrs.clear();
     out

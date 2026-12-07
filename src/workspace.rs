@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::cache::Store;
 use crate::config::{self, Config, TaskConfig, WorkspaceConfig};
-use crate::files::Hasher;
+use crate::files::{self, Hasher};
 use crate::label::{self, Label, TaskRef};
 use crate::rules::Rules;
 
@@ -30,6 +30,7 @@ impl Package {
     }
 }
 
+#[derive(Default)]
 pub struct Workspace {
     pub root: PathBuf,
     pub settings: WorkspaceConfig,
@@ -72,16 +73,7 @@ impl Workspace {
     }
 
     fn from_root(root: PathBuf, mut cfg: Config) -> Result<Workspace> {
-        let settings = cfg.workspace.take().unwrap_or_default();
-        let ws = Workspace {
-            root,
-            settings,
-            packages: RefCell::default(),
-            scanned: RefCell::default(),
-            expanded: RefCell::default(),
-            store: OnceCell::new(),
-            hasher: OnceCell::new(),
-        };
+        let ws = Workspace { root, settings: cfg.workspace.take().unwrap_or_default(), ..Default::default() };
         let pkg = ws.build_package(String::new(), cfg)?;
         ws.packages.borrow_mut().insert(String::new(), Some(Rc::new(pkg)));
         Ok(ws)
@@ -183,10 +175,7 @@ impl Workspace {
     pub fn all_packages(&self) -> Result<Vec<Rc<Package>>> {
         if self.scanned.borrow().is_none() {
             let mut rels = Vec::new();
-            let walker = ignore::WalkBuilder::new(&self.root)
-                .hidden(false)
-                .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | ".jj" | ".giant")))
-                .build();
+            let walker = ignore::WalkBuilder::new(&self.root).hidden(false).filter_entry(files::not_internal).build();
             for entry in walker {
                 let entry = entry?;
                 if entry.file_name() == config::FILE_NAME && entry.file_type().is_some_and(|t| t.is_file()) {
@@ -197,8 +186,7 @@ impl Workspace {
             rels.sort();
             *self.scanned.borrow_mut() = Some(rels);
         }
-        let rels = self.scanned.borrow().clone().unwrap_or_default();
-        rels.iter().filter_map(|r| self.package(r).transpose()).collect()
+        self.scanned.borrow().iter().flatten().filter_map(|r| self.package(r).transpose()).collect()
     }
 
     /// Look up a single label. Rule-backed tasks come back expanded.

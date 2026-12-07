@@ -31,7 +31,7 @@ pub struct Job {
     pub interactive: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CacheSpec {
     /// Workspace-relative include globs.
     pub inputs: Vec<String>,
@@ -106,22 +106,14 @@ impl Job {
             None => None,
             Some(inputs) => {
                 let p = &node.label.pkg;
+                let (inputs, excludes, env_inputs) = split_inputs(inputs, p)?;
                 let mut spec = CacheSpec {
-                    inputs: Vec::new(),
-                    excludes: Vec::new(),
-                    env_inputs: Vec::new(),
-                    outputs: Vec::new(),
+                    inputs,
+                    excludes,
+                    env_inputs,
                     depfile: t.depfile.as_deref().map(|d| files::to_workspace_pattern(d, &cwd)).transpose()?,
+                    ..Default::default()
                 };
-                for i in inputs {
-                    if let Some(var) = i.strip_prefix('$') {
-                        spec.env_inputs.push(var.to_string());
-                    } else if let Some(ex) = i.strip_prefix('!') {
-                        spec.excludes.push(files::to_workspace_pattern(ex, p)?);
-                    } else {
-                        spec.inputs.push(files::to_workspace_pattern(i, p)?);
-                    }
-                }
                 for o in &t.outputs {
                     let o = files::to_workspace_pattern(o, p)?;
                     spec.excludes.push(o.clone());
@@ -178,6 +170,22 @@ impl Job {
 
 /// The ingredients of an action key, kept so a miss can be explained.
 /// Environment values are stored hashed so secrets don't end up on disk.
+/// Split a task's `inputs` into workspace-relative include and `!exclude`
+/// patterns, and the `$VARIABLES` it reads.
+pub fn split_inputs(inputs: &[String], pkg: &str) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    let (mut inc, mut exc, mut vars) = (Vec::new(), Vec::new(), Vec::new());
+    for i in inputs {
+        if let Some(var) = i.strip_prefix('$') {
+            vars.push(var.to_string());
+        } else if let Some(ex) = i.strip_prefix('!') {
+            exc.push(files::to_workspace_pattern(ex, pkg)?);
+        } else {
+            inc.push(files::to_workspace_pattern(i, pkg)?);
+        }
+    }
+    Ok((inc, exc, vars))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct KeyParts {
     pub command: Vec<String>,
@@ -230,28 +238,27 @@ impl KeyParts {
         if self.outputs != old.outputs {
             out.push("declared outputs changed".into());
         }
-        diff_maps(&old.env, &self.env, "env", &mut out);
+        diff_maps(&old.env, &self.env, "env ", &mut out);
         let fmt_opt = |o: &Option<String>| o.clone().unwrap_or_else(|| "<unset>".into());
         let old_e: BTreeMap<_, _> = old.env_inputs.iter().map(|(k, v)| (k.clone(), fmt_opt(v))).collect();
         let new_e: BTreeMap<_, _> = self.env_inputs.iter().map(|(k, v)| (k.clone(), fmt_opt(v))).collect();
         diff_maps(&old_e, &new_e, "env input $", &mut out);
-        diff_maps(&old.files, &self.files, "file", &mut out);
-        diff_maps(&old.deps, &self.deps, "dependency output", &mut out);
+        diff_maps(&old.files, &self.files, "file ", &mut out);
+        diff_maps(&old.deps, &self.deps, "dependency output ", &mut out);
         out
     }
 }
 
 fn diff_maps(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>, what: &str, out: &mut Vec<String>) {
-    let sep = if what.ends_with('$') { "" } else { " " };
     for (k, v) in new {
         match old.get(k) {
-            None => out.push(format!("{what}{sep}{k} added")),
-            Some(o) if o != v => out.push(format!("{what}{sep}{k} changed")),
+            None => out.push(format!("{what}{k} added")),
+            Some(o) if o != v => out.push(format!("{what}{k} changed")),
             Some(_) => {}
         }
     }
     for k in old.keys().filter(|k| !new.contains_key(*k)) {
-        out.push(format!("{what}{sep}{k} removed"));
+        out.push(format!("{what}{k} removed"));
     }
 }
 

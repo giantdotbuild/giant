@@ -54,11 +54,10 @@ pub fn parse_ref(s: &str, ctx_pkg: &str) -> Result<TaskRef> {
         None if s.starts_with("//") || s.starts_with("./") || s.starts_with("../") || s == "..." => (s, None),
         None => return Ok(TaskRef::Name(s.to_string())),
     };
-    if let Some(n) = name {
-        if n.is_empty() {
-            bail!("missing task name in `{s}`");
-        }
-        validate_name(n)?;
+    match name {
+        Some("") => bail!("missing task name in `{s}`"),
+        Some(n) if n.contains('/') || n.contains(char::is_whitespace) => bail!("invalid task name `{n}`"),
+        _ => {}
     }
 
     let (abs, rest) = match path.strip_prefix("//") {
@@ -79,13 +78,6 @@ pub fn parse_ref(s: &str, ctx_pkg: &str) -> Result<TaskRef> {
         return Ok(TaskRef::Recursive { pkg, name: name.to_string() });
     }
     Ok(TaskRef::Exact { pkg, name: name.map(str::to_string) })
-}
-
-fn validate_name(n: &str) -> Result<()> {
-    if n.contains('/') || n.contains(char::is_whitespace) {
-        bail!("invalid task name `{n}`");
-    }
-    Ok(())
 }
 
 pub fn join(base: &str, rel: &str) -> String {

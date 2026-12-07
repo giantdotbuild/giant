@@ -150,6 +150,19 @@ fn literal_prefix(pattern: &str) -> String {
     segs[..n].join("/")
 }
 
+/// Add `p` to `set` and return its literal prefix.
+fn add_pattern(set: &mut GlobSetBuilder, p: &str) -> Result<String> {
+    let prefix = literal_prefix(p);
+    if prefix == p {
+        let lit = globset::escape(p);
+        set.add(glob(&format!("{lit}/**"))?);
+        set.add(glob(&lit)?);
+    } else {
+        set.add(glob(p)?);
+    }
+    Ok(prefix)
+}
+
 /// Turn a pattern written in package `pkg` into a workspace-relative one.
 /// `//x` is workspace-relative already. A trailing `/` means "everything below".
 pub fn to_workspace_pattern(pattern: &str, pkg: &str) -> Result<String> {
@@ -168,23 +181,10 @@ impl Globs {
     /// match the file itself or everything below a directory of that name.
     pub fn new(include: &[String], exclude: &[String]) -> Result<Globs> {
         let mut inc = GlobSetBuilder::new();
-        let mut bases = BTreeSet::new();
-        for p in include {
-            let prefix = literal_prefix(p);
-            if prefix == *p {
-                inc.add(glob(&globset::escape(p))?);
-                inc.add(glob(&format!("{}/**", globset::escape(p)))?);
-            } else {
-                inc.add(glob(p)?);
-            }
-            bases.insert(prefix);
-        }
+        let bases: BTreeSet<String> = include.iter().map(|p| add_pattern(&mut inc, p)).collect::<Result<_>>()?;
         let mut exc = GlobSetBuilder::new();
         for p in exclude {
-            exc.add(glob(p)?);
-            if literal_prefix(p) == *p {
-                exc.add(glob(&format!("{}/**", globset::escape(p)))?);
-            }
+            add_pattern(&mut exc, p)?;
         }
         Ok(Globs { include: inc.build()?, exclude: exc.build()?, bases: bases.into_iter().collect() })
     }
@@ -212,7 +212,7 @@ impl Globs {
                 .standard_filters(respect_ignore)
                 .hidden(false)
                 .require_git(false)
-                .filter_entry(|e| !matches!(e.file_name().to_str(), Some(".git" | ".jj" | ".giant")))
+                .filter_entry(not_internal)
                 .build();
             for entry in walker {
                 let entry = entry?;
@@ -227,6 +227,11 @@ impl Globs {
         }
         Ok(out.into_iter().collect())
     }
+}
+
+/// Walk filter that skips VCS metadata and giant's own state directory.
+pub fn not_internal(e: &ignore::DirEntry) -> bool {
+    !matches!(e.file_name().to_str(), Some(".git" | ".jj" | ".giant"))
 }
 
 /// Parse a Make-style dep file (`out: in1 in2 \` ...), as written by
@@ -276,16 +281,15 @@ fn find_rule_colon(line: &str) -> Option<usize> {
 
 /// Hash every file in `files` (workspace-relative), in parallel.
 pub fn hash_all(hasher: &Hasher, files: &[String]) -> Result<BTreeMap<String, String>> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let hash = |f: &String| -> Result<(String, String)> { Ok((f.clone(), hasher.hash(f)?)) };
     if files.len() < 64 {
-        return files.iter().map(|f| Ok((f.clone(), hasher.hash(f)?))).collect();
+        return files.iter().map(hash).collect();
     }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
     let chunk = files.len().div_ceil(threads);
     std::thread::scope(|s| {
-        let handles: Vec<_> = files
-            .chunks(chunk)
-            .map(|c| s.spawn(move || c.iter().map(|f| Ok((f.clone(), hasher.hash(f)?))).collect::<Result<Vec<_>>>()))
-            .collect();
+        let handles: Vec<_> =
+            files.chunks(chunk).map(|c| s.spawn(move || c.iter().map(hash).collect::<Result<Vec<_>>>())).collect();
         let mut out = BTreeMap::new();
         for h in handles {
             out.extend(h.join().expect("hash thread panicked")?);

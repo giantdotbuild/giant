@@ -8,7 +8,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use crate::config;
-use crate::files::{self, Globs};
+use crate::files::Globs;
 use crate::label::{self, Label, TaskRef};
 use crate::plan::Plan;
 use crate::workspace::Workspace;
@@ -69,11 +69,7 @@ pub fn graph(ws: &Workspace, ctx: &str, tasks: &[String], format: &str) -> Resul
     let labels = if tasks.is_empty() {
         all_labels(ws)?
     } else {
-        let mut v = Vec::new();
-        for t in tasks {
-            v.extend(targets(ws, ctx, t)?);
-        }
-        v
+        tasks.iter().map(|t| targets(ws, ctx, t)).collect::<Result<Vec<_>>>()?.concat()
     };
     let plan = Plan::build(ws, &requests(&labels))?;
     let name = |i: usize| {
@@ -139,15 +135,14 @@ fn tree(
 /// Files changed between `since` and the working copy, workspace-relative.
 fn changed_files(root: &Path, since: &str) -> Result<Vec<String>> {
     let jj = root.ancestors().any(|d| d.join(".jj").is_dir());
-    let mut lines: Vec<String> = if jj {
+    let lines = if jj {
         run_lines(root, "jj", &["diff", "--name-only", "--from", since, "--to", "@"])?
     } else {
         let mut v = run_lines(root, "git", &["diff", "--name-only", "--relative", since])?;
         v.extend(run_lines(root, "git", &["ls-files", "--others", "--exclude-standard"])?);
         v
     };
-    lines.retain(|l| !l.is_empty());
-    Ok(lines.into_iter().filter_map(|l| label::normalize(&l).ok()).collect())
+    Ok(lines.iter().filter(|l| !l.is_empty()).filter_map(|l| label::normalize(l).ok()).collect())
 }
 
 fn run_lines(dir: &Path, prog: &str, args: &[&str]) -> Result<Vec<String>> {
@@ -181,14 +176,7 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
         let toml = label::join(&n.label.pkg, config::FILE_NAME);
         hit[i] = match &n.task.inputs {
             Some(inputs) => {
-                let mut inc = Vec::new();
-                let mut exc = Vec::new();
-                for i in inputs.iter().filter(|i| !i.starts_with('$')) {
-                    match i.strip_prefix('!') {
-                        Some(e) => exc.push(files::to_workspace_pattern(e, &n.label.pkg)?),
-                        None => inc.push(files::to_workspace_pattern(i, &n.label.pkg)?),
-                    }
-                }
+                let (inc, exc, _) = crate::job::split_inputs(inputs, &n.label.pkg)?;
                 let globs = Globs::new(&inc, &exc)?;
                 changed.iter().any(|f| *f == toml || globs.is_match(f))
             }
@@ -197,16 +185,16 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
     }
     // Nodes are in dependency order, so one pass propagates to dependents.
     for i in 0..plan.nodes.len() {
-        if !hit[i] && plan.nodes[i].deps.iter().any(|&d| hit[d]) {
+        if plan.nodes[i].deps.iter().any(|&d| hit[d]) {
             hit[i] = true;
         }
     }
     let labels: BTreeSet<Label> =
         plan.nodes.iter().zip(&hit).filter(|(_, h)| **h).map(|(n, _)| n.label.clone()).collect();
-    Ok(filter_names(labels.into_iter().collect(), names))
+    Ok(filter_names(labels, names))
 }
 
-fn filter_names(labels: Vec<Label>, names: &[String]) -> Vec<Label> {
+fn filter_names(labels: impl IntoIterator<Item = Label>, names: &[String]) -> Vec<Label> {
     labels.into_iter().filter(|l| names.is_empty() || names.contains(&l.name)).collect()
 }
 
