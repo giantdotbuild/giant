@@ -42,6 +42,8 @@ def _cargo_inputs(meta, crate):
     inputs = [_under(relpath(d)) for d in _cargo_closure(meta, crate)]
     lock = meta["workspace_root"] + "/Cargo.lock"
     inputs.append(relpath(lock))
+    # Build output nested in a crate (a guest crate built by build.rs) isn't source.
+    inputs.append("!//**/target/**")
     return inputs
 
 def _profile(ctx):
