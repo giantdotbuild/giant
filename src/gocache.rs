@@ -75,14 +75,18 @@ fn handle(store: &Store, req: Request, body: &[u8]) -> Result<Value> {
     // Hashed with a prefix: a hex key like a task's, but never the same as one.
     let key = crate::files::hash_bytes(&[b"go\0".as_slice(), &B64.decode(&req.action_id)?].concat());
     match req.command.as_str() {
-        "get" => Ok(match store.get_action(&key).and_then(|r| r.outputs.into_iter().next()) {
-            Some(o) if let Ok(id) = PATH_SAFE.decode(o.path.as_str()) => json!({
-                "OutputID": B64.encode(id),
-                "Size": o.size,
-                "DiskPath": store.blob_path(&o.hash),
-            }),
-            _ => json!({ "Miss": true }),
-        }),
+        "get" => {
+            let output = store.get_action(&key).and_then(|r| r.outputs.into_iter().next());
+            let found = output.and_then(|o| Some((PATH_SAFE.decode(o.path.as_str()).ok()?, o)));
+            Ok(match found {
+                Some((id, o)) => json!({
+                    "OutputID": B64.encode(id),
+                    "Size": o.size,
+                    "DiskPath": store.blob_path(&o.hash),
+                }),
+                None => json!({ "Miss": true }),
+            })
+        }
         "put" => {
             let hash = store.put_bytes(body)?;
             // The output ID goes where a task's output path would, in a form that
