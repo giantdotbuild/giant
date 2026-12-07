@@ -4,8 +4,8 @@
 //! - `cas/<aa>/<hash>`: blobs, named by their BLAKE3 hash
 //! - `ac/<aa>/<key>.json`: action results, named by action key
 //!
-//! The same layout is used for the optional HTTP remote, so any static file
-//! server with PUT support (or an S3 bucket behind a proxy) works.
+//! The same layout is used for the optional remote: an HTTP server with PUT
+//! support (`giant cache serve`, nginx with WebDAV) or an S3 bucket.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -63,12 +63,46 @@ pub struct Store {
 }
 
 struct Remote {
-    base: String,
+    /// As configured: `http(s)://...` or `s3://bucket/prefix`.
+    url: String,
+    target: Target,
     upload: bool,
-    /// `Authorization` header value, from `GIANT_CACHE_TOKEN`.
-    auth: Option<String>,
     warned: AtomicBool,
     agent: ureq::Agent,
+}
+
+enum Target {
+    /// `auth` is the `Authorization` header, from `GIANT_CACHE_TOKEN`.
+    Http { base: String, auth: Option<String> },
+    /// Requests go out as presigned URLs. Credentials come from `AWS_*`, and
+    /// the endpoint from `AWS_ENDPOINT_URL` (MinIO, R2...) or AWS's for the region.
+    S3 { bucket: rusty_s3::Bucket, creds: Option<rusty_s3::Credentials>, prefix: String },
+}
+
+impl Target {
+    fn parse(remote: &str, var: impl Fn(&str) -> Option<String>) -> Result<Target> {
+        let env = |k: &str| var(k).filter(|v| !v.is_empty());
+        let Some(rest) = remote.strip_prefix("s3://") else {
+            let auth = env("GIANT_CACHE_TOKEN").map(|t| format!("Bearer {t}"));
+            return Ok(Target::Http { base: remote.trim_end_matches('/').to_string(), auth });
+        };
+        let (name, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        let region = env("AWS_REGION").or_else(|| env("AWS_DEFAULT_REGION")).unwrap_or_else(|| "us-east-1".into());
+        let (endpoint, style) = match env("AWS_ENDPOINT_URL") {
+            Some(e) => (e, rusty_s3::UrlStyle::Path),
+            None => (format!("https://s3.{region}.amazonaws.com"), rusty_s3::UrlStyle::VirtualHost),
+        };
+        let bucket = rusty_s3::Bucket::new(endpoint.parse()?, style, name.to_string(), region)?;
+        let prefix = prefix.trim_matches('/');
+        let prefix = if prefix.is_empty() { String::new() } else { format!("{prefix}/") };
+        let creds = env("AWS_ACCESS_KEY_ID").zip(env("AWS_SECRET_ACCESS_KEY")).map(|(key, secret)| {
+            match env("AWS_SESSION_TOKEN") {
+                Some(token) => rusty_s3::Credentials::new_with_token(key, secret, token),
+                None => rusty_s3::Credentials::new(key, secret),
+            }
+        });
+        Ok(Target::S3 { bucket, creds, prefix })
+    }
 }
 
 fn shard(kind: &str, name: &str) -> String {
@@ -81,16 +115,22 @@ fn action_shard(key: &str) -> String {
 
 impl Store {
     pub fn open(dir: PathBuf, remote: Option<String>, upload: bool) -> Store {
-        let remote = remote.map(|base| Remote {
-            base: base.trim_end_matches('/').to_string(),
-            upload,
-            auth: std::env::var("GIANT_CACHE_TOKEN").ok().filter(|t| !t.is_empty()).map(|t| format!("Bearer {t}")),
-            warned: Default::default(),
-            agent: ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(30)))
-                .http_status_as_error(false)
-                .build()
-                .into(),
+        let remote = remote.and_then(|url| match Target::parse(&url, |k| std::env::var(k).ok()) {
+            Ok(target) => Some(Remote {
+                url,
+                target,
+                upload,
+                warned: Default::default(),
+                agent: ureq::Agent::config_builder()
+                    .timeout_global(Some(Duration::from_secs(30)))
+                    .http_status_as_error(false)
+                    .build()
+                    .into(),
+            }),
+            Err(e) => {
+                eprintln!("giant: warning: ignoring remote cache {url}: {e:#}");
+                None
+            }
         });
         Store { dir, remote }
     }
@@ -106,9 +146,9 @@ impl Store {
         base.join("giant")
     }
 
-    /// The remote's base URL and whether we upload to it.
+    /// The remote as configured, and whether we upload to it.
     pub fn remote(&self) -> Option<(&str, bool)> {
-        self.remote.as_ref().map(|r| (r.base.as_str(), r.upload))
+        self.remote.as_ref().map(|r| (r.url.as_str(), r.upload))
     }
 
     pub fn dir(&self) -> &Path {
@@ -355,19 +395,34 @@ pub fn is_executable(_: &fs::Metadata) -> bool {
 }
 
 impl Remote {
-    fn url(&self, path: &str) -> String {
-        format!("{}/{path}", self.base)
+    /// The URL for `path`, and the `Authorization` header to send with it.
+    fn request(&self, put: bool, path: &str) -> (String, Option<&str>) {
+        use rusty_s3::S3Action;
+        match &self.target {
+            Target::Http { base, auth } => (format!("{base}/{path}"), auth.as_deref()),
+            Target::S3 { bucket, creds, prefix } => {
+                let key = format!("{prefix}{path}");
+                let ttl = Duration::from_secs(600);
+                let url = if put {
+                    bucket.put_object(creds.as_ref(), &key).sign(ttl)
+                } else {
+                    bucket.get_object(creds.as_ref(), &key).sign(ttl)
+                };
+                (url.to_string(), None)
+            }
+        }
     }
 
-    fn authorize<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
-        match &self.auth {
+    fn authorize<B>(req: ureq::RequestBuilder<B>, auth: Option<&str>) -> ureq::RequestBuilder<B> {
+        match auth {
             Some(a) => req.header("Authorization", a),
             None => req,
         }
     }
 
     fn get(&self, path: &str) -> Option<Vec<u8>> {
-        let mut resp = self.authorize(self.agent.get(&self.url(path))).call().ok()?;
+        let (url, auth) = self.request(false, path);
+        let mut resp = Self::authorize(self.agent.get(&url), auth).call().ok()?;
         if resp.status() != 200 {
             return None;
         }
@@ -377,8 +432,9 @@ impl Remote {
     }
 
     fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        let (url, auth) = self.request(true, path);
         let resp =
-            self.authorize(self.agent.put(&self.url(path))).send(bytes).with_context(|| format!("uploading {path}"))?;
+            Self::authorize(self.agent.put(&url), auth).send(bytes).with_context(|| format!("uploading {path}"))?;
         if !resp.status().is_success() {
             bail!("remote cache rejected {path}: HTTP {}", resp.status());
         }
@@ -389,6 +445,29 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s3_remotes() {
+        let env = |pairs: &'static [(&str, &str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        let url = |t: &Target| match t {
+            Target::S3 { bucket, prefix, creds } => (bucket.base_url().to_string(), prefix.clone(), creds.is_some()),
+            Target::Http { .. } => panic!("not s3"),
+        };
+        let custom =
+            Target::parse("s3://cache/team/proj/", env(&[("AWS_ENDPOINT_URL", "http://127.0.0.1:9000")])).unwrap();
+        assert_eq!(url(&custom), ("http://127.0.0.1:9000/cache/".into(), "team/proj/".into(), false));
+        let aws = Target::parse(
+            "s3://cache",
+            env(&[("AWS_REGION", "eu-north-1"), ("AWS_ACCESS_KEY_ID", "k"), ("AWS_SECRET_ACCESS_KEY", "s")]),
+        )
+        .unwrap();
+        assert_eq!(url(&aws), ("https://cache.s3.eu-north-1.amazonaws.com/".into(), String::new(), true));
+        assert!(
+            matches!(Target::parse("http://c:7878/", env(&[])).unwrap(), Target::Http { base, .. } if base == "http://c:7878")
+        );
+    }
 
     #[test]
     fn roundtrip() {

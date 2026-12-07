@@ -24,11 +24,26 @@ Clients send `GIANT_CACHE_TOKEN` as a bearer token. `--token` allows reading and
 `--read-token` only reading, so a common setup is the write token in CI and the read token on
 laptops. Without `--token`, anyone who can reach the server can read and write.
 
+## S3 instead of a server
+
+Point the workspace at a bucket and there's no server to run:
+
+```toml,name=giant.toml
+[workspace.cache]
+remote = "s3://my-build-cache/giant"
+```
+
+giant uses the usual `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, plus
+`AWS_REGION`. For other S3-compatible stores, like R2, Garage or Ceph, set `AWS_ENDPOINT_URL` too.
+Access control is IAM: a policy that can write for CI, and a read-only one for laptops with
+`upload = false`. S3 doesn't record reads, so evict by age with a lifecycle rule (say 30 days)
+instead of `giant cache gc`.
+
 ## The protocol
 
 It's plain HTTP: `GET` and `PUT` of `ac/<key>` for task results and `cas/<hash>` for file
-contents. Any server that handles that works too, like nginx with WebDAV, or an S3-compatible
-bucket behind a small proxy. It isn't Bazel's remote cache protocol, so a Bazel cache server
+contents. Any server that handles that works too, like nginx with WebDAV, and in a bucket the
+objects use the same paths. It isn't Bazel's remote cache protocol, so a Bazel cache server
 won't work as is.
 
 ## How clients behave
