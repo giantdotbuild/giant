@@ -630,10 +630,12 @@ fn cpus_limit_parallelism() {
     p.run(&["-j", "2", "all"]).ok();
     assert_eq!(p.read("log"), "start\nend\nstart\nend\n");
 
-    let toml = format!("[task]\nall = {{ deps = ['a', 'b'] }}\n[task.a]\n{}[task.b]\n{}", task("1"), task("1"));
+    // With one slot each, both run at once: each waits until the other has
+    // started ($0 is the task name), and gives up after ten seconds.
+    let meet = "run = 'touch $0.up; i=0; until [ -f a.up ] && [ -f b.up ]; do i=$((i+1)); [ $i -lt 1000 ] || exit 1; sleep 0.01; done'\ncpus = 1\n";
+    let toml = format!("[task]\nall = {{ deps = ['a', 'b'] }}\n[task.a]\n{meet}[task.b]\n{meet}");
     let p = Project::new(&[("giant.toml", &toml)]);
     p.run(&["-j", "2", "all"]).ok();
-    assert_eq!(p.read("log"), "start\nstart\nend\nend\n");
 }
 
 #[test]
