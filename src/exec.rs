@@ -160,7 +160,14 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                 break;
             }
         }
-        let (i, result) = match rx.recv().expect("workers hold a sender") {
+        let msg = loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(msg) => break msg,
+                Err(mpsc::RecvTimeoutError::Timeout) => bus.tick(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("workers hold a sender"),
+            }
+        };
+        let (i, result) = match msg {
             Msg::Token(t) => {
                 requested = requested.saturating_sub(1);
                 tokens.push(t);
@@ -231,7 +238,8 @@ fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Resu
         // A pure grouping task: nothing to run, nothing to report.
         return Ok(Outcome { status: Status::Ok, digest: None });
     }
-    ctx.bus.emit(Event::TaskStarted { task: task.clone(), cacheable: job.cache.is_some() });
+    let attached = matches!(io, Io::Inherit);
+    ctx.bus.emit(Event::TaskStarted { task: task.clone(), cacheable: job.cache.is_some(), attached });
     let result = if job.cache.is_some() {
         execute_cached(ctx, job, deps, io)
     } else {

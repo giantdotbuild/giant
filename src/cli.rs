@@ -37,6 +37,9 @@ struct Cli {
     /// Only print errors
     #[arg(short, long, global = true, conflicts_with = "verbose")]
     quiet: bool,
+    /// Print every task's output as it comes, instead of a live status
+    #[arg(long, global = true)]
+    stream: bool,
     /// Print commands and cache decisions
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -370,7 +373,7 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, jobs: Vec<Job>) -> Resul
     let runnable = jobs.iter().filter(|j| !j.steps.is_empty()).count();
     let width = jobs.iter().map(|j| j.label.short().len()).max().unwrap_or(0);
     let bus = Bus::default();
-    bus.add(Box::new(ui::Terminal::new(verbosity, runnable > 1, width)));
+    bus.add(Box::new(ui::Terminal::new(verbosity, runnable, width, cli.stream)));
     for spec in ws.settings.events.sinks.iter().chain(&cli.events) {
         bus.add(events::open_sink(spec, &ws.root)?);
     }

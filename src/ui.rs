@@ -1,7 +1,8 @@
 //! The terminal renderer: a consumer of the event stream like any other.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{IsTerminal, Write};
+use std::time::Instant;
 
 use crate::events::{Event, Sink, Status};
 
@@ -63,16 +64,42 @@ pub struct Terminal {
     tails: HashMap<String, VecDeque<String>>,
     failures: Vec<String>,
     tasks: usize,
+    live: Option<Live>,
 }
+
+/// The status shown at the bottom of the terminal while several tasks run:
+/// one line per running task with its latest output, and a summary. Task
+/// output is only printed when a task fails.
+#[derive(Default)]
+struct Live {
+    total: usize,
+    done: usize,
+    cached: usize,
+    /// Start time and latest output line of each running task.
+    running: BTreeMap<String, (Instant, String)>,
+    /// Tasks that have the terminal to themselves; no status while they run.
+    attached: HashSet<String>,
+    frame: usize,
+    /// Lines on screen, to erase before printing anything else.
+    drawn: usize,
+}
+
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const MAX_SHOWN: usize = 8;
 
 const PALETTE: [&str; 6] = ["36", "33", "35", "34", "32", "96"];
 
 impl Terminal {
-    pub fn new(verbosity: Verbosity, prefix: bool, width: usize) -> Terminal {
+    /// `runnable` is how many tasks have commands; `stream` prints all output
+    /// instead of the live status.
+    pub fn new(verbosity: Verbosity, runnable: usize, width: usize, stream: bool) -> Terminal {
+        let prefix = runnable > 1;
+        let live = prefix && !stream && verbosity == Verbosity::Normal && std::io::stderr().is_terminal();
         Terminal {
             style: Style::detect(),
             verbosity,
             prefix,
+            live: live.then(|| Live { total: runnable, ..Default::default() }),
             width,
             reasons: HashMap::new(),
             tails: HashMap::new(),
@@ -92,10 +119,79 @@ impl Terminal {
         let i = name.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % PALETTE.len();
         self.style.paint(PALETTE[i], &format!("{name:<w$}", w = self.width))
     }
+
+    fn print_tail(&self, err: &mut impl Write, task: &str) {
+        let s = &self.style;
+        if let Some(tail) = self.tails.get(task).filter(|t| !t.is_empty()) {
+            let title = format!("{} (last {} lines)", Self::name(task), tail.len());
+            let _ = writeln!(err, "\n{} {}", s.red("──"), s.bold(&title));
+            for l in tail {
+                let _ = writeln!(err, "  {l}");
+            }
+        }
+    }
+
+    fn erase(&mut self) {
+        let Some(live) = &mut self.live else { return };
+        if live.drawn > 0 {
+            let up = if live.drawn > 1 { format!("\x1b[{}A", live.drawn - 1) } else { String::new() };
+            let _ = write!(std::io::stderr(), "\r{up}\x1b[J");
+            live.drawn = 0;
+        }
+    }
+
+    fn draw(&mut self) {
+        let Some(live) = &self.live else { return };
+        if !live.attached.is_empty() || live.running.is_empty() {
+            return;
+        }
+        let (s, cols) = (&self.style, term_width());
+        let mut lines = Vec::new();
+        for (task, (start, last)) in live.running.iter().take(MAX_SHOWN) {
+            let time = format!("{:>6}", fmt_duration(start.elapsed().as_millis() as u64));
+            let room = cols.saturating_sub(self.width + time.len() + 5);
+            let last: String = last.chars().filter(|c| !c.is_control()).take(room).collect();
+            lines.push(format!("  {} {}  {}", self.colored_name(task), s.dim(&time), s.dim(&last)));
+        }
+        if live.running.len() > MAX_SHOWN {
+            lines.push(s.dim(&format!("  … and {} more", live.running.len() - MAX_SHOWN)));
+        }
+        let spin = SPINNER[live.frame % SPINNER.len()];
+        let mut summary = format!("{}/{} done", live.done, live.total);
+        if live.cached > 0 {
+            summary += &format!(" · {} cached", live.cached);
+        }
+        lines.push(format!("{} {summary} · {} running", s.cyan(spin), live.running.len()));
+        // Autowrap off while drawing: long lines are clipped, so `drawn` stays right.
+        let _ = write!(std::io::stderr(), "\x1b[?7l{}\x1b[?7h", lines.join("\n"));
+        if let Some(live) = &mut self.live {
+            live.drawn = lines.len();
+        }
+    }
 }
 
 impl Sink for Terminal {
     fn event(&mut self, e: &Event) {
+        // Output only updates the status; the next tick redraws it.
+        if self.live.is_some() && matches!(e, Event::Output { .. }) {
+            return self.handle(e);
+        }
+        self.erase();
+        self.handle(e);
+        self.draw();
+    }
+
+    fn tick(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.frame += 1;
+            self.erase();
+            self.draw();
+        }
+    }
+}
+
+impl Terminal {
+    fn handle(&mut self, e: &Event) {
         let s = &self.style;
         let mut err = std::io::stderr().lock();
         match e {
@@ -121,13 +217,28 @@ impl Sink for Terminal {
                     }
                 }
             }
-            Event::TaskStarted { .. } | Event::CacheHit { .. } => {}
+            Event::TaskStarted { task, attached, .. } => {
+                if let Some(live) = &mut self.live {
+                    if *attached {
+                        live.attached.insert(task.clone());
+                    } else {
+                        live.running.insert(task.clone(), (Instant::now(), String::new()));
+                    }
+                }
+            }
+            Event::CacheHit { .. } => {}
             Event::Output { task, line, stderr } => {
                 let tail = self.tails.entry(task.clone()).or_default();
                 if tail.len() == TAIL_LINES {
                     tail.pop_front();
                 }
                 tail.push_back(line.clone());
+                if let Some(live) = &mut self.live {
+                    if let Some(r) = live.running.get_mut(task) {
+                        r.1 = line.clone();
+                    }
+                    return;
+                }
                 if self.verbosity == Verbosity::Quiet {
                     return;
                 }
@@ -140,6 +251,11 @@ impl Sink for Terminal {
                 }
             }
             Event::TaskFinished { task, status, exit_code, duration_ms, error } => {
+                if let Some(live) = &mut self.live {
+                    let started = live.running.remove(task).is_some() | live.attached.remove(task);
+                    live.done += usize::from(started);
+                    live.cached += usize::from(matches!(status, Status::Cached | Status::Fresh));
+                }
                 let name = self.colored_name(task);
                 let reason =
                     self.reasons.remove(task).map(|r| format!(" {}", s.dim(&format!("({r})")))).unwrap_or_default();
@@ -165,23 +281,17 @@ impl Sink for Terminal {
                 if self.verbosity > Verbosity::Quiet || *status == Status::Failed {
                     let _ = writeln!(err, "{line}");
                 }
+                // Live mode didn't print the output, so show it now.
+                if *status == Status::Failed && self.live.is_some() {
+                    self.print_tail(&mut err, task);
+                }
             }
             Event::BuildFinished { ok, duration_ms, ran, cached, failed, skipped } => {
                 // When output was interleaved, repeat the end of each failed
                 // task's output so the cause isn't buried.
-                if self.prefix {
+                if self.prefix && self.live.is_none() {
                     for task in &self.failures {
-                        if let Some(tail) = self.tails.get(task).filter(|t| !t.is_empty()) {
-                            let _ = writeln!(
-                                err,
-                                "\n{} {}",
-                                s.red("──"),
-                                s.bold(&format!("{} (last {} lines)", Self::name(task), tail.len()))
-                            );
-                            for l in tail {
-                                let _ = writeln!(err, "  {l}");
-                            }
-                        }
+                        self.print_tail(&mut err, task);
                     }
                 }
                 if self.verbosity == Verbosity::Quiet || (!self.prefix && self.tasks <= 1) {
@@ -213,6 +323,14 @@ impl Sink for Terminal {
             }
         }
     }
+}
+
+/// Columns of the terminal on stderr, or 80.
+fn term_width() -> usize {
+    // SAFETY: TIOCGWINSZ only writes into the winsize struct we pass.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
+    if ok && ws.ws_col > 0 { ws.ws_col as usize } else { 80 }
 }
 
 #[cfg(test)]

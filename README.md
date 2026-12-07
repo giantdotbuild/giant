@@ -117,6 +117,8 @@ $ giant graph //svc/api:build --format dot
 
 ## Other bits
 
+- While several tasks run, a live status shows each one with its latest output line, and only
+  failing tasks print their output (`--stream` prints everything).
 - `giant watch test` reruns a task when the files it reads change.
 - `-j 8` is shared with `make` and `cargo` through a jobserver, so nested builds don't
   oversubscribe the machine.

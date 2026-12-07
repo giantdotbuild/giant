@@ -37,6 +37,8 @@ pub enum Event {
     TaskStarted {
         task: String,
         cacheable: bool,
+        /// The task has the terminal to itself (interactive, or a lone task).
+        attached: bool,
     },
     CacheHit {
         task: String,
@@ -78,6 +80,8 @@ pub enum Event {
 
 pub trait Sink: Send {
     fn event(&mut self, e: &Event);
+    /// Called about ten times a second while a build runs, for animation.
+    fn tick(&mut self) {}
     fn finish(&mut self) {}
 }
 
@@ -94,6 +98,12 @@ impl Bus {
     pub fn emit(&self, e: Event) {
         for s in self.sinks.lock().unwrap().iter_mut() {
             s.event(&e);
+        }
+    }
+
+    pub fn tick(&self) {
+        for s in self.sinks.lock().unwrap().iter_mut() {
+            s.tick();
         }
     }
 
@@ -176,7 +186,7 @@ mod tests {
         let buf = Arc::new(Mutex::new(Vec::new()));
         let bus = Bus::default();
         bus.add(Box::new(JsonSink::new(Shared(buf.clone()))));
-        bus.emit(Event::TaskStarted { task: "//:a".into(), cacheable: false });
+        bus.emit(Event::TaskStarted { task: "//:a".into(), cacheable: false, attached: false });
         bus.finish();
         let text = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();

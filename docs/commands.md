@@ -67,6 +67,7 @@ discoverer that fails (say `go` isn't installed) prints a warning and the others
 | `-k, --keep-going` | After a failure, keep running tasks that don't depend on it |
 | `-n, --dry-run` | Print what would run |
 | `-q, --quiet` / `-v, --verbose` | Only errors / also commands and cache decisions |
+| `--stream` | Print every task's output as it comes, instead of the live status |
 | `-C, --dir DIR` | Run as if started in `DIR` |
 | `--events SINK` | Write the event stream as JSON lines to `-` (stdout) or a file |
 | `--builtin` | Use the built-in command even if a task has the same name |
