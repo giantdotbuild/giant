@@ -36,7 +36,9 @@ impl Project {
 
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_giant"));
-        c.args(args)
+        // Tests tell whether a task ran by its output, so print all of it.
+        c.arg("--stream")
+            .args(args)
             .current_dir(self.root())
             .env("GIANT_CACHE_DIR", &self.cache)
             .env("NO_COLOR", "1")
@@ -821,4 +823,18 @@ fn task_help_explains_a_task() {
     assert!(list.stdout.contains("Deploy to an environment") && !list.stdout.contains("Rolls out"), "{}", list.all());
     // After `--`, --help goes to the command.
     assert!(p.run(&["echo", "--", "--help"]).ok().stdout.contains("--help"));
+}
+
+#[test]
+fn only_failing_output_is_printed_off_a_terminal() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[workspace]\n[task]\nquiet = 'echo noise-from-quiet'\nbad = 'echo clue-from-bad; exit 3'\n[task.both]\ndeps = ['quiet', 'bad']\n",
+    )]);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_giant"));
+    c.arg("both").current_dir(p.root()).env("GIANT_CACHE_DIR", p.root().join(".c")).env("NO_COLOR", "1");
+    let out = Run::from(c.output().unwrap());
+    assert_eq!(out.code, 3, "{}", out.all());
+    assert!(out.all().contains("clue-from-bad"), "{}", out.all());
+    assert!(!out.all().contains("noise-from-quiet"), "{}", out.all());
 }

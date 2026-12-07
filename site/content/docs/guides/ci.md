@@ -23,6 +23,9 @@ description = "Everything CI runs"
 deps = ["//...:lint", "//...:test"]
 ```
 
+The log shows a line per task and the output of the ones that fail. Add `--stream` if you want
+every task's output in the CI log.
+
 ## Only what changed
 
 On pull requests, `affected` skips what the change doesn't touch:

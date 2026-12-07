@@ -65,6 +65,10 @@ pub struct Terminal {
     failures: Vec<String>,
     tasks: usize,
     live: Option<Live>,
+    /// Several tasks without `--stream` or `-v`: output is kept, and only a
+    /// failing task's tail is printed. On a terminal the live status shows
+    /// progress; elsewhere (CI, agents) the log stays short.
+    buffered: bool,
 }
 
 /// The status shown at the bottom of the terminal while several tasks run:
@@ -100,6 +104,7 @@ impl Terminal {
             verbosity,
             prefix,
             live: live.then(|| Live { total: runnable, ..Default::default() }),
+            buffered: prefix && !stream && verbosity <= Verbosity::Normal,
             width,
             reasons: HashMap::new(),
             tails: HashMap::new(),
@@ -239,7 +244,7 @@ impl Terminal {
                     }
                     return;
                 }
-                if self.verbosity == Verbosity::Quiet {
+                if self.buffered || self.verbosity == Verbosity::Quiet {
                     return;
                 }
                 if self.prefix {
@@ -281,15 +286,15 @@ impl Terminal {
                 if self.verbosity > Verbosity::Quiet || *status == Status::Failed {
                     let _ = writeln!(err, "{line}");
                 }
-                // Live mode didn't print the output, so show it now.
-                if *status == Status::Failed && self.live.is_some() {
+                // Buffered output wasn't printed, so show the end of it now.
+                if *status == Status::Failed && self.buffered {
                     self.print_tail(&mut err, task);
                 }
             }
             Event::BuildFinished { ok, duration_ms, ran, cached, failed, skipped } => {
                 // When output was interleaved, repeat the end of each failed
                 // task's output so the cause isn't buried.
-                if self.prefix && self.live.is_none() {
+                if self.prefix && !self.buffered {
                     for task in &self.failures {
                         self.print_tail(&mut err, task);
                     }
