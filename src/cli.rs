@@ -482,7 +482,17 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
             .map(|(name, t)| {
                 let params = args::parse_spec(&t.args).map(|p| args::usage(&p)).unwrap_or_default();
                 let head = if params.is_empty() { name.to_string() } else { format!("{name} {params}") };
-                let mut desc = t.description.clone().unwrap_or_default();
+                // Without a description, show what it does: the rule, command or deps.
+                let mut desc = match (&t.description, &t.rule, &t.run) {
+                    (Some(d), _, _) => d.clone(),
+                    (None, Some(rule), _) => style.dim(rule),
+                    (None, None, Some(run)) => {
+                        let cmd = run.steps().first().map(ToString::to_string).unwrap_or_default();
+                        let line = cmd.lines().next().unwrap_or_default();
+                        style.dim(&line.chars().take(60).collect::<String>())
+                    }
+                    (None, None, None) => style.dim(&format!("→ {}", t.deps.join(" "))),
+                };
                 if !t.aliases.is_empty() {
                     desc = format!("{desc} {}", style.dim(&format!("[{}]", t.aliases.join(", "))));
                 }
@@ -511,6 +521,12 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
     if let Some(t) = shadowed {
         let note = format!("note: `giant {t}` runs your task; `giant --builtin {t}` runs the built-in command");
         println!("\n{}", style.dim(&note));
+    }
+    // A hint for people, left out when piped (`giant list | fzf`).
+    if !first && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        let more = if all { "" } else { " · giant list --all" };
+        let hint = format!("◆ cached · giant <task> [args] to run · giant why <task>{more}");
+        println!("\n{}", style.dim(&hint));
     }
     Ok(0)
 }

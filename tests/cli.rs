@@ -109,11 +109,13 @@ fn several_tasks_run_in_order() {
 fn bare_invocation_lists_tasks() {
     let p = Project::new(&[(
         "giant.toml",
-        "[task.build]\nrun='x'\ndescription='Build it'\n[task._internal]\nrun='y'\n[task.deploy]\nrun='z'\nargs=['env']\n",
+        "[task.build]\nrun='x'\ndescription='Build it'\n[task._internal]\nrun='y'\n[task.deploy]\nrun='z'\nargs=['env']\n[task.all]\ndeps=['build', 'deploy']\n",
     )]);
     let out = p.run(&[]).ok().stdout;
     assert!(out.contains("build") && out.contains("Build it"), "{out}");
-    assert!(out.contains("deploy <env>"), "{out}");
+    assert!(out.contains("deploy <env>  z"), "{out}");
+    assert!(out.contains("→ build deploy"), "{out}");
+    assert!(!out.contains("giant why"), "no hint when piped: {out}");
     assert!(!out.contains("_internal"), "{out}");
 }
 

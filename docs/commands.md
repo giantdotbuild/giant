@@ -29,6 +29,15 @@ giant completions fish > ~/.config/fish/completions/giant.fish
 giant completions nu | save -f ~/.config/nushell/giant.nu   # then `use giant.nu *` in config.nu
 ```
 
+To pick a task from a list and run it, fzf works well, since `giant list` leaves out the hint
+line when piped:
+
+```bash
+giant $(giant list | fzf | awk '{print $1}')
+```
+
+Without a description, `giant list` shows a task's rule, its command, or `→` and its deps.
+
 ## init
 
 `giant init` writes a starter `giant.toml` if there is none: tasks guessed from `Cargo.toml`,
