@@ -22,21 +22,13 @@ struct Guess {
 fn guesses(dir: &Path) -> Vec<Guess> {
     let has = |f: &str| dir.join(f).exists();
     let g = |name, desc, run| Guess { name, desc, run };
+    // The cargo and go discoverers add cached tasks per crate and module, so
+    // the starter only has the rest.
     if has("Cargo.toml") {
-        return vec![
-            g("build", "Build the project", "cargo build"),
-            g("test", "Run the tests", "cargo test"),
-            g("lint", "Lint with clippy", "cargo clippy --all-targets"),
-            g("fmt", "Format the code", "cargo fmt"),
-        ];
+        return vec![g("fmt", "Format the code", "cargo fmt")];
     }
     if has("go.mod") {
-        return vec![
-            g("build", "Build all packages", "go build ./..."),
-            g("test", "Run the tests", "go test ./..."),
-            g("lint", "Vet the code", "go vet ./..."),
-            g("fmt", "Format the code", "gofmt -w ."),
-        ];
+        return vec![g("lint", "Vet the code", "go vet ./..."), g("fmt", "Format the code", "gofmt -w .")];
     }
     if has("package.json") {
         let (install, build, test) = if has("pnpm-lock.yaml") {
@@ -343,9 +335,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("Cargo.toml"), "").unwrap();
         let text = render(tmp.path());
-        assert!(text.contains("cargo test"));
-        let cfg = Config::parse(&text).unwrap();
-        assert_eq!(cfg.task.len(), 4);
+        assert!(text.contains("cargo fmt") && !text.contains("cargo test"));
+        assert_eq!(Config::parse(&text).unwrap().task.len(), 1);
     }
 
     #[test]

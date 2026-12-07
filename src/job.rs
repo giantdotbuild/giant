@@ -115,9 +115,7 @@ impl Job {
             Some(inputs) => {
                 let p = &node.label.pkg;
                 // `outputs = ["target/{{profile}}/app"]`: arguments work in paths too.
-                let sub = |list: &[String]| -> Result<Vec<String>> {
-                    list.iter().map(|s| args::substitute(s, &bound, &[], false)).collect()
-                };
+                let sub = |list: &[String]| args::substitute_list(list, &bound, &[]);
                 let (inputs, excludes, env_inputs) = split_inputs(&sub(inputs)?, p)?;
                 let (workspace, _, ws_env) = split_inputs(&ws.settings.inputs, "")?;
                 let mut spec = CacheSpec {

@@ -94,6 +94,7 @@ a `name`, if any, is `assets` itself; without one, `assets` just depends on all 
 | `ctx.exists(path)` | Whether a file exists |
 | `ctx.glob(include, exclude = [])` | Matching files, relative to the package |
 | `ctx.env(name, default = "")` | An environment variable |
+| `ctx.which(name)` | Whether a program is on `PATH`, e.g. to skip discovery when a tool isn't installed |
 | `ctx.run(cmd, inputs = [])` | Run a command in the package directory, return stdout |
 | `ctx.run_json(cmd, inputs = [])` | Same, parsed as JSON (a stream of JSON values becomes a list) |
 | `relpath(path)` | An absolute path inside the workspace, as rules write paths |

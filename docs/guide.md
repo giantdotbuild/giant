@@ -114,6 +114,7 @@ A few things to keep in mind:
   stale hit. When unsure, declare a whole directory.
 - Arguments work in `inputs` and `outputs` too: `outputs = ["target/{{profile}}/app"]` keeps
   each profile's output in its own place, and each is cached separately.
+  An item that is only `{{files}}` becomes one input per value.
 - `$VARS` in `inputs` add environment variables to the key: `inputs = ["src/**", "$TARGET"]`.
 - Toolchain files belong in `[workspace] inputs` (`devenv.lock`, `flake.lock`,
   `rust-toolchain.toml`), so upgrading the compiler invalidates everything. `giant init` adds

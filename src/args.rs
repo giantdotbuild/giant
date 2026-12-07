@@ -107,10 +107,14 @@ pub fn usage(params: &[Param]) -> String {
 /// is just `{{name}}` becomes one element per value; elsewhere values are
 /// inserted as they are.
 pub fn substitute_step(step: &Step, vars: &[(String, Vec<String>)], raw: &[(&str, String)]) -> Result<Step> {
-    let argv = match step {
-        Step::Shell(s) => return Ok(Step::Shell(substitute(s, vars, raw, true)?)),
-        Step::Argv(argv) => argv,
-    };
+    Ok(match step {
+        Step::Shell(s) => Step::Shell(substitute(s, vars, raw, true)?),
+        Step::Argv(argv) => Step::Argv(substitute_list(argv, vars, raw)?),
+    })
+}
+
+/// Substitutes each item; an item that is just `{{name}}` becomes one item per value.
+pub fn substitute_list(argv: &[String], vars: &[(String, Vec<String>)], raw: &[(&str, String)]) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(argv.len());
     for a in argv {
         let whole = a.strip_prefix("{{").and_then(|r| r.strip_suffix("}}")).map(str::trim);
@@ -119,10 +123,10 @@ pub fn substitute_step(step: &Step, vars: &[(String, Vec<String>)], raw: &[(&str
             None => out.push(substitute(a, vars, raw, false)?),
         }
     }
-    Ok(Step::Argv(out))
+    Ok(out)
 }
 
-pub fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)], quote: bool) -> Result<String> {
+fn substitute(text: &str, vars: &[(String, Vec<String>)], raw: &[(&str, String)], quote: bool) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {

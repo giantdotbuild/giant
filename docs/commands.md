@@ -41,7 +41,9 @@ Without a description, `giant list` shows a task's rule, its command, or `→` a
 ## init
 
 `giant init` writes a starter `giant.toml` if there is none: tasks guessed from `Cargo.toml`,
-`go.mod` or `package.json`, or one task per recipe of an existing justfile or Makefile.
+`go.mod` or `package.json`, or one task per recipe of an existing justfile or Makefile. For Rust
+and Go it leaves building and testing to the discoverers, which add cached tasks per crate and
+module, so a plain `giant //...:test` doesn't run everything twice.
 
 Then it runs the discoverers and adds the tasks they find, creating a `giant.toml` in each
 package that needs one:
@@ -52,7 +54,7 @@ package that needs one:
 | `go` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
 | `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file |
 | `docker` | an `image` task per Dockerfile (`docker build`), depending on the binaries it `COPY`s |
-| `nix` | a `nix-<package>` task per flake package for this system (`nix build .#package`) |
+| `nix` | a `nix-<package>` task per flake package for this system (`nix build .#package`), if `nix` is installed |
 
 Nix tasks aren't cached by giant either, since Nix has its own store and binary cache. They
 are there so `giant` lists them and other tasks can depend on them, like a `docker load` of an

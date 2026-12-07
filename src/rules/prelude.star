@@ -234,7 +234,7 @@ def discover_nix(ctx):
     Not cached by giant: nix has a store and cache of its own."""
     found = {}
     flakes = ctx.glob(["**/flake.nix"])
-    if not flakes:
+    if not flakes or not ctx.which("nix"):
         return found
     system = ctx.run(["nix", "eval", "--impure", "--raw", "--expr", "builtins.currentSystem"]).strip()
     for flake in flakes:
@@ -244,5 +244,7 @@ def discover_nix(ctx):
             inputs = ["**/flake.nix", "**/flake.lock"],
         )
         for name in (shown.get("packages") or {}).get(system) or {}:
+            if ":" in name or "/" in name or " " in name:
+                continue  # not a valid task name
             _add(found, dir, "nix-" + name, {"description": "nix build .#" + name, "run": [["nix", "build", ".#" + name]]})
     return found

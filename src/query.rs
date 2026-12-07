@@ -7,11 +7,11 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-use crate::config;
 use crate::files::Globs;
 use crate::label::{self, Label, TaskRef};
 use crate::plan::Plan;
 use crate::workspace::Workspace;
+use crate::{args, config};
 
 /// Labels for a pattern. `//pkg` without a task name means every task in it.
 fn targets(ws: &Workspace, ctx: &str, s: &str) -> Result<Vec<Label>> {
@@ -182,7 +182,10 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
         let toml = label::join(&n.label.pkg, config::FILE_NAME);
         hit[i] = match &n.task.inputs {
             Some(inputs) => {
-                let (inc, exc, _) = crate::job::split_inputs(inputs, &n.label.pkg)?;
+                // An argument can take any value, so it matches any path segment.
+                let any: Vec<_> =
+                    args::parse_spec(&n.task.args)?.iter().map(|p| (p.name().to_string(), vec!["*".into()])).collect();
+                let (inc, exc, _) = crate::job::split_inputs(&args::substitute_list(inputs, &any, &[])?, &n.label.pkg)?;
                 let globs = Globs::new(&inc, &exc)?;
                 ws_changed || changed.iter().any(|f| *f == toml || globs.is_match(f))
             }
@@ -262,6 +265,15 @@ mod tests {
         assert_eq!(a(&["tool.lock"]), ["lint", "libs/auth:build", "libs/auth:test", "svc/api:build"]);
         assert_eq!(a(&["giant.toml"]).len(), 6);
         assert_eq!(a(&["libs/auth/giant.toml"]), ["libs/auth:build", "libs/auth:test", "svc/api:build"]);
+    }
+
+    #[test]
+    fn arguments_in_inputs_match_any_value() {
+        let (_t, ws) = ws(&[(
+            "giant.toml",
+            "[workspace]\n[task.build]\nargs = ['p=dev']\nrun = 'b'\ninputs = ['src/{{p}}/**']\n",
+        )]);
+        assert_eq!(names(affected_by(&ws, &["src/release/a.rs".into()], &[]).unwrap()), ["build"]);
     }
 
     #[test]

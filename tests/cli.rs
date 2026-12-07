@@ -756,3 +756,23 @@ fn arguments_in_outputs() {
     assert!(!p.run(&["build", "release"]).ok().stdout.contains("ran"));
     assert!(p.root().join("out/release/app").exists() && !p.root().join("out/dev").exists());
 }
+
+#[test]
+fn init_skips_flakes_without_nix() {
+    let p = Project::new(&[("giant.toml", "[workspace]\n"), ("flake.nix", "{}\n")]);
+    let out = Run::from(p.cmd(&["init", "nix"]).env("PATH", p.root().join("empty")).output().unwrap()).ok();
+    assert!(!out.all().contains("warning"), "{}", out.all());
+}
+
+#[test]
+fn multi_value_arguments_in_inputs() {
+    let p = Project::new(&[
+        ("giant.toml", "[task.cat]\nargs = ['+files']\nrun = 'cat {{files}} && echo ran'\ninputs = ['{{files}}']\n"),
+        ("a.txt", "a\n"),
+        ("b.txt", "b\n"),
+    ]);
+    assert!(p.run(&["cat", "a.txt", "b.txt"]).ok().stdout.contains("ran"));
+    p.write("b.txt", "b2\n");
+    assert!(p.run(&["cat", "a.txt", "b.txt"]).ok().stdout.contains("ran"));
+    assert!(!p.run(&["cat", "a.txt", "b.txt"]).ok().stdout.contains("ran"));
+}

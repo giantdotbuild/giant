@@ -2,7 +2,7 @@
 //!
 //! A rule is a Starlark function taking a `ctx` and returning `task(...)`.
 //! Rules see the world only through `ctx` (`read`, `exists`, `glob`, `env`,
-//! `run`, `run_json`), and every call is recorded. The next time the task is
+//! `which`, `run`, `run_json`), and every call is recorded. The next time the task is
 //! needed, the recorded reads are checked and the rule is skipped entirely if
 //! none changed. `run`/`run_json` results are kept in the action cache, keyed
 //! by command and input hashes, so discovery commands (`cargo metadata`,
@@ -44,6 +44,7 @@ def giant_make_ctx(name, package, attrs):
         exists = exists,
         glob = glob,
         env = env,
+        which = which,
         run = run,
         run_json = run_json,
     )
@@ -254,6 +255,13 @@ fn primitives(builder: &mut GlobalsBuilder) {
         let r = recorder(eval)?;
         r.record(Read::Env { name: name.to_string(), hash: env_hash(name) });
         Ok(std::env::var(name).unwrap_or_else(|_| default.to_string()))
+    }
+
+    /// Whether a program is on `PATH`.
+    fn which(name: &str, eval: &mut Evaluator) -> anyhow::Result<bool> {
+        let r = recorder(eval)?;
+        r.record(Read::Env { name: "PATH".into(), hash: env_hash("PATH") });
+        Ok(std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file())))
     }
 
     /// Run a command in the package directory and return its stdout. Cached
