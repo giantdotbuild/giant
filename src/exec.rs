@@ -244,11 +244,23 @@ fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Resu
     }
     let attached = matches!(io, Io::Inherit);
     ctx.bus.emit(Event::TaskStarted { task: task.clone(), cacheable: job.cache.is_some(), attached });
+    let log = Mutex::new(Vec::new());
     let result = if job.cache.is_some() {
-        execute_cached(ctx, job, deps, io)
+        execute_cached(ctx, job, deps, io, &log)
     } else {
-        run_steps(ctx, job, io, None, None).map(|()| (Status::Ok, None))
+        run_steps(ctx, job, io, Some(&log), None).map(|()| (Status::Ok, None))
     };
+    // Keep the output of a run that got to its commands; after a cache hit, or a
+    // run on the terminal, an older one would be stale. Best effort: a log that
+    // can't be kept mustn't fail the task.
+    let ran = matches!(result, Ok((Status::Ok, _))) || result.as_ref().is_err_and(|e| e.is::<StepFailed>());
+    let hit = matches!(result, Ok((Status::Cached | Status::Fresh | Status::Exists, _)));
+    let path = crate::job::log_path(&ctx.state_dir, &job.label);
+    if ran && !attached {
+        let _ = files::write_atomic(&path, &log.into_inner().unwrap());
+    } else if ran || hit {
+        let _ = std::fs::remove_file(&path);
+    }
     let duration_ms = start.elapsed().as_millis() as u64;
     match result {
         Ok((status, digest)) => {
@@ -279,7 +291,13 @@ impl std::fmt::Display for StepFailed {
 }
 impl std::error::Error for StepFailed {}
 
-fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Result<(Status, Option<String>)> {
+fn execute_cached(
+    ctx: &Ctx,
+    job: &Job,
+    deps: BTreeMap<String, String>,
+    io: Io,
+    log: &Mutex<Vec<u8>>,
+) -> Result<(Status, Option<String>)> {
     let task = job.label.to_string();
     let spec = job.cache.as_ref().expect("checked by caller");
     let parts = job.key_parts(&ctx.hasher, deps)?;
@@ -322,14 +340,13 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
         _ => false,
     };
     let start = Instant::now();
-    let log = Mutex::new(Vec::new());
     if !found {
-        run_steps(ctx, job, io, Some(&log), Some(&key))?;
+        run_steps(ctx, job, io, Some(log), Some(&key))?;
     }
     let duration_ms = start.elapsed().as_millis() as u64;
 
     let outputs = collect_outputs(&ctx.store, &job.root, &spec.outputs)?;
-    let log_bytes = log.into_inner().unwrap();
+    let log_bytes = log.lock().unwrap();
     let log_hash = if log_bytes.is_empty() { None } else { Some(ctx.store.put_bytes(&log_bytes)?) };
     let result = ActionResult { outputs, log: log_hash.clone(), duration_ms };
     ctx.store.put_action(&key, &result)?;

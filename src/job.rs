@@ -331,6 +331,12 @@ fn state_path(state_dir: &Path, label: &Label) -> PathBuf {
     files::label_file(&state_dir.join("runs"), label)
 }
 
+/// The output of the last time a task ran with its output captured, for `giant log`.
+/// A cache hit removes it, since the cached run's log describes the outputs then.
+pub fn log_path(state_dir: &Path, label: &Label) -> PathBuf {
+    files::label_file(&state_dir.join("logs"), label)
+}
+
 impl LastRun {
     pub fn load(state_dir: &Path, label: &Label) -> Option<LastRun> {
         let bytes = std::fs::read(state_path(state_dir, label)).ok()?;

@@ -14,7 +14,7 @@ giant list [--all]             list tasks; --all for every package
 giant //pkg                    list the tasks in that package
 giant watch <task> [args]      run, then rerun whenever the task's files change
 giant why <task>               explain whether a task would run, and why
-giant log <task>               output of a cached task's last run
+giant log <task>               output of a task's last run
 giant query <expr>             deps(x), rdeps(x) or a pattern, one label per line
 giant graph [tasks] [--format tree|dot|mermaid]
 giant affected [names] [--since main] [--run]
@@ -72,8 +72,9 @@ $ giant $(giant list | fzf | awk '{print $1}')
 ## why and log
 
 `giant why <task>` says whether a task would run, and what changed since its last run. It also
-covers the task's dependencies. `giant log <task>` prints the output of the last run, even when
-the latest invocation was a cache hit.
+covers the task's dependencies. `giant log <task>` prints the output of the last run, failed
+or not, or of the cached run after a cache hit. A lone task without `inputs` gets the terminal, so
+there's nothing to keep for it.
 
 ## watch
 

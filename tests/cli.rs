@@ -1186,3 +1186,25 @@ fn exists_skips_a_result_found_elsewhere() {
     assert!(p.run(&["--force", "image"]).ok().stdout.contains("built"));
     assert_eq!(fs::read_dir(p.root().join("reg")).unwrap().count(), 2);
 }
+
+#[test]
+fn log_keeps_the_last_run_even_when_it_failed() {
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            "[task.build]\nrun = 'cat mode; test \"$(cat mode)\" = good'\ninputs = ['mode']\n[task.lint]\nrun = 'echo lint failed; exit 1'\n[task.fmt]\nrun = 'true'\n",
+        ),
+        ("mode", "bad\n"),
+    ]);
+    // A cached task that fails keeps its output.
+    assert_eq!(p.run(&["build"]).code, 1);
+    assert!(p.run(&["log", "build"]).ok().stdout.contains("bad"));
+    // So does an uncached one, when it ran alongside others.
+    assert_ne!(p.run(&["fmt", "lint"]).code, 0);
+    assert!(p.run(&["log", "lint"]).ok().stdout.contains("lint failed"));
+    // A pass replaces it, and a cache hit shows the cached run's output.
+    p.write("mode", "good\n");
+    p.run(&["build"]).ok();
+    p.run(&["build"]).ok();
+    assert!(p.run(&["log", "build"]).ok().stdout.contains("good"));
+}

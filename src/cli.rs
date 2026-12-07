@@ -662,15 +662,18 @@ fn why(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {
 
 fn log(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {
     let label = resolve_one(ws, ctx, task)?;
-    let last = LastRun::load(&ws.state_dir(), &label)
-        .with_context(|| format!("{label} has no recorded run (only cached tasks keep logs)"))?;
-    match last.log {
-        Some(hash) => {
-            let bytes = ws.store().read_blob(&hash)?;
-            std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
+    let bytes = match std::fs::read(crate::job::log_path(&ws.state_dir(), &label)) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let last =
+                LastRun::load(&ws.state_dir(), &label).with_context(|| format!("{label} has no recorded run"))?;
+            last.log.map(|hash| ws.store().read_blob(&hash)).transpose()?.unwrap_or_default()
         }
-        None => eprintln!("{label} printed nothing"),
+    };
+    if bytes.is_empty() {
+        eprintln!("{label} printed nothing");
     }
+    std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
     Ok(0)
 }
 
@@ -686,6 +689,7 @@ fn cache_cmd(ws: &Workspace, cmd: &CacheCmd) -> Result<i32> {
         CacheCmd::Clean => {
             let freed = store.clean()?;
             let _ = std::fs::remove_dir_all(ws.state_dir().join("runs"));
+            let _ = std::fs::remove_dir_all(ws.state_dir().join("logs"));
             println!("freed {:.1} MiB", mib(freed));
         }
         CacheCmd::Gc { max_size, max_age, .. } => return gc(&store, *max_size, *max_age),
