@@ -5,15 +5,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Project {
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
+    // Resolved, since giant resolves it too (on macOS /var is a link to /private/var).
+    root: PathBuf,
     cache: PathBuf,
 }
 
 impl Project {
     fn new(files: &[(&str, &str)]) -> Project {
         let dir = tempfile::tempdir().unwrap();
-        let cache = dir.path().join(".test-cache");
-        let p = Project { dir, cache };
+        let root = dir.path().canonicalize().unwrap();
+        let cache = root.join(".test-cache");
+        let p = Project { _dir: dir, root, cache };
         for (rel, text) in files {
             p.write(rel, text);
         }
@@ -21,7 +24,7 @@ impl Project {
     }
 
     fn root(&self) -> &Path {
-        self.dir.path()
+        &self.root
     }
 
     fn write(&self, rel: &str, text: &str) {
@@ -719,9 +722,9 @@ fn gc_a_directory_outside_a_workspace() {
 fn dash_c_with_cache_gc_trims_the_workspace_cache() {
     let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n"), ("cas/ab/abcdef", "mine\n")]);
     p.run(&["count"]).ok();
-    let out = p.run(&["-C", p.dir.path().to_str().unwrap(), "cache", "gc", "--max-size", "0"]).ok();
+    let out = p.run(&["-C", p.root().to_str().unwrap(), "cache", "gc", "--max-size", "0"]).ok();
     assert!(out.stdout.starts_with("removed"), "{}", out.all());
-    assert!(p.dir.path().join("cas/ab/abcdef").exists());
+    assert!(p.root().join("cas/ab/abcdef").exists());
 }
 
 #[test]
