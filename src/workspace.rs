@@ -226,7 +226,17 @@ impl Workspace {
     pub fn all_packages(&self) -> Result<Vec<Rc<Package>>> {
         if self.scanned.borrow().is_none() {
             let mut rels = Vec::new();
-            let walker = ignore::WalkBuilder::new(&self.root).hidden(false).filter_entry(files::not_internal).build();
+            // A directory with a workspace of its own (an example, a fixture) is
+            // that workspace's business.
+            let nested = |e: &ignore::DirEntry| {
+                let file = e.path().join(config::FILE_NAME);
+                e.depth() > 0 && file.is_file() && Config::load(&file).is_ok_and(|c| c.workspace.is_some())
+            };
+            let walker = ignore::WalkBuilder::new(&self.root)
+                .hidden(false)
+                .require_git(false)
+                .filter_entry(move |e| files::not_internal(e) && !nested(e))
+                .build();
             for entry in walker {
                 let entry = entry?;
                 if entry.file_name() == config::FILE_NAME && entry.file_type().is_some_and(|t| t.is_file()) {

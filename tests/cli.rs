@@ -1079,3 +1079,20 @@ fn symlinks_are_inputs_and_outputs_as_links() {
     std::os::unix::fs::symlink("../other", p.root().join("src/dangling")).unwrap();
     assert!(p.run(&["gen"]).ok().stdout.contains("ran"));
 }
+
+#[test]
+fn nested_workspace_is_left_to_itself() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[task]\nbuild = 'echo outer'\n"),
+        ("lib/giant.toml", "[task]\nbuild = 'echo lib'\n"),
+        ("examples/demo/giant.toml", "[workspace]\n[task]\nbuild = 'echo demo'\n"),
+    ]);
+    let out = p.run(&["//...:build"]).ok();
+    assert!(
+        out.stdout.contains("outer") && out.stdout.contains("lib") && !out.stdout.contains("demo"),
+        "{}",
+        out.all()
+    );
+    let inner = Run::from(p.cmd(&["build"]).current_dir(p.root().join("examples/demo")).output().unwrap()).ok();
+    assert!(inner.stdout.contains("demo"), "{}", inner.all());
+}
