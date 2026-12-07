@@ -1,6 +1,7 @@
-A task runner you can pick up in five minutes, that turns into a content-addressed build
-tool when you need one. Write commands in `giant.toml`; add `inputs` and `outputs` to a task
-and it only reruns when something it reads changes, restoring outputs from a cache otherwise.
+giant is a task runner that grows into a build tool. It starts out about as simple as just:
+commands in a `giant.toml`. When a task gets slow, tell giant what it reads and writes, and it
+only reruns when those files change, restoring outputs from a cache (shared with CI, if you
+like) otherwise.
 
 ```console
 $ giant
@@ -21,21 +22,35 @@ build: will run
   - file src/exec.rs changed
 ```
 
+## Why
+
+Because I kept outgrowing justfiles. Once a repo has a few services, `just test` running
+everything every time gets old, and the alternative, Bazel or Buck2, asks for a lot of setup
+before it gives anything back. giant is meant for the space in between: monorepos of a handful
+of services and a few gigabytes, where five-minute onboarding and fast no-op runs matter more
+than hermetic sandboxing.
+
+[Why giant](docs/why.md) has the longer version and how it compares to Bazel, Buck2, Nx, Pants,
+just and make.
+
 ## 🚀 Quick start
 
-Build from source (Rust 1.85+):
+There are no releases yet, so build from source (Rust 1.85+):
 
 ```bash
-cargo install --path .
+cargo install --path . --locked
 ```
 
-Then, in any project:
+Then, in a project:
 
 ```bash
 giant init      # finds crates, Go binaries and npm scripts, or wraps a justfile/Makefile
 giant           # list tasks
 giant test      # run one
 ```
+
+`giant init` is safe to rerun. It adds tasks for new code and leaves the ones you've edited
+alone.
 
 ## Tasks
 
@@ -47,136 +62,82 @@ test = "cargo test"
 fmt = "cargo fmt"
 ```
 
-A task can be a string or a table:
+`giant test parser` runs `cargo test parser`, and `giant fmt test` runs both. Bigger tasks are
+tables:
 
 ```toml
 [task.deploy]
 description = "Deploy to an environment"
 args = ["env", "region=eu-north-1"]
 deps = ["build"]
-env = { RUST_LOG = "info" }
-run = """
-echo deploying to {{env}} in {{region}}
-./scripts/deploy.sh "$1" "$2"
-"""
+run = "./scripts/deploy.sh {{env}} {{region}}"
 ```
-
-- `giant deploy prod` binds `env=prod`, `region` takes its default. Values are substituted
-  shell-quoted as `{{name}}` and also passed as `$1`, `$2`, `$@`. `*rest` and `+rest` declare
-  variadic arguments.
-- A task without `args` passes extra words on: with `test = "cargo test"`, `giant test parser`
-  runs `cargo test parser`. If the script uses `$1` or `$@` itself, the words become those
-  positional parameters instead.
-- `giant fmt test` runs both, in that order. `deps` run in parallel where they can.
-- `run` can be a list of commands; they run in sequence and stop at the first failure.
-- With one task running, its process gets the terminal directly. With several, output is
-  prefixed by task name, and a failing task's last lines are repeated at the end.
 
 ## Caching
 
-Add `inputs` and the task becomes cached:
+Add `inputs` and a task becomes cached:
 
 ```toml
 [task.proto]
 run = "buf generate"
-inputs = ["proto/**/*.proto", "buf.gen.yaml", "$BUF_VERSION"]
+inputs = ["proto/**/*.proto", "buf.gen.yaml"]
 outputs = ["gen/"]
 ```
 
-- The cache key covers the command, arguments, environment set in config, the content of every
-  input file, `$VARIABLES` listed in `inputs`, and the outputs of cached dependencies.
-- `!pattern` excludes files. `//path` is relative to the workspace root. Files ignored by
-  `.gitignore` are skipped unless a pattern names their directory explicitly.
-- On a hit, outputs are restored from the cache. When nothing changed on disk either, the task is
-  reported as `up to date`.
-- A dependency that reruns but produces identical outputs doesn't invalidate its dependents.
-- `depfile = "out.d"` reads a Make-style dep file the command writes (`gcc -MD`, rustc's
-  `--emit=dep-info`) to narrow the key to the files actually read.
-- The cache lives in `~/.cache/giant` and is shared between checkouts. `giant cache gc` trims it
-  (by default, entries unused for 30 days).
-
-`giant why <task>` explains what would make a task run, and `giant log <task>` shows the output
-of its last run. `giant watch <task>` reruns a task whenever the files it reads change.
+The key is the command plus the content of every input. If it matches a previous run, giant
+skips the task and restores `gen/` from the cache. Dependencies that rerun but produce the same
+outputs don't invalidate what comes after them.
 
 ## Rules
 
-A task can name a rule instead of a command. Rules are Starlark functions that discover inputs
-for you:
+Writing input lists by hand gets old fast, so rules work them out by asking your tools:
 
 ```toml
 [task.build]
 rule = "cargo_binary"
 crate = "api"
-
-[task.test]
-rule = "cargo_test"
-crate = "api"
 ```
 
-Built in: `cargo_binary`, `cargo_test`, `go_binary`. Your own rules live in `.star` files:
-
-```python
-# rules/docs.star
-def book(ctx):
-    chapters = ctx.glob(["chapters/*.md"])
-    return task(
-        run = [["pandoc"] + chapters + ["-o", ctx.attrs["out"]]],
-        inputs = chapters,
-        outputs = [ctx.attrs["out"]],
-    )
-```
-
-```toml
-[task.book]
-rule = "//rules/docs.star:book"
-out = "book.pdf"
-```
-
-Rules can only touch the world through `ctx`: `read`, `exists`, `glob`, `env`, `run` and
-`run_json`. Every call is recorded, and the rule is skipped on later runs unless one of those
-results changed. `run`/`run_json` output is cached on the command and its `inputs`, so
-`cargo metadata` or `go list` only run when the files they read change.
+That runs `cargo metadata` to find the crate and every local crate it depends on. There's
+`cargo_test` and `go_binary` too, and you can write your own in Starlark. Rules can return
+several tasks, so one rule can turn a directory of images into one cached task per image.
 
 ## Monorepos
 
-Every directory with a `giant.toml` is a package. Mark the root with `[workspace]`.
+Every directory with a `giant.toml` is a package, and tasks refer to each other by label:
 
 ```console
-$ giant //svc/api:build      # a task in another package
-$ giant //...:test           # every package's test task
-$ giant affected --since main test --run
-$ giant query 'rdeps(//libs/auth:build)'
+$ giant //svc/api:build                     # a task in another package
+$ giant //...:test                          # every package's test task
+$ giant affected --since main test --run    # only what the change touches
 $ giant graph //svc/api:build --format dot
 ```
 
-- Bare names resolve in the package you're in, then the root.
-- In `deps`, `//libs/auth` means the task with the same name in that package.
+## Other bits
 
-## Remote cache
-
-Point the workspace at an HTTP cache and CI runs fill it for everyone:
-
-```toml
-[workspace.cache]
-remote = "http://cache.internal:7878"
-```
-
-`giant cache serve --addr 0.0.0.0:7878` runs one. Any server that supports `GET` and `PUT`
-works too.
-
-## Events
-
-`--events -` streams JSON lines (task started, cache hit or miss with reasons, output, finished)
-for scripts and CI integrations. The terminal output is built on the same stream.
+- `giant watch test` reruns a task when the files it reads change.
+- `-j 8` is shared with `make` and `cargo` through a jobserver, so nested builds don't
+  oversubscribe the machine.
+- `giant cache serve` runs a remote cache. CI fills it, and everyone else gets cache hits.
+- `--events -` streams JSON lines for CI dashboards and scripts.
+- Shell completion for bash, zsh, fish and nu.
 
 ## Docs
 
-- [giant.toml reference](docs/config.md)
+- [Guide](docs/guide.md) - setting giant up, from one task to a monorepo
+- [Operations](docs/operations.md) - CI, the shared cache, troubleshooting
 - [Commands](docs/commands.md)
-- [Rules](docs/rules.md)
+- [giant.toml reference](docs/config.md)
+- [Rules and discoverers](docs/rules.md)
+- [Why giant](docs/why.md)
 
 ## Status
 
-Early. The config format and cache layout may still change. Not there yet: sandboxing (a task
-can read files it didn't declare), a background daemon and remote execution. Only Linux is
-tested so far.
+It's early days, so expect rough edges, and the config format and cache layout may still
+change. There's no sandboxing (a task can read files it didn't declare) and no remote
+execution, and only Linux is tested so far. That said, giant builds itself.
+
+Credit where it's due: [just](https://github.com/casey/just) for the argument syntax, Bazel
+and Buck2 for labels and Starlark, Pants for the idea behind `giant init`, and GNU make for the
+jobserver. I appreciate all feedback. If there's a problem, open an issue or pull request.
+Thanks!

@@ -132,6 +132,10 @@ def helm(ctx):
 discover = ["//tools/discover.star:helm"]
 ```
 
-`giant init` runs it after the built-in ones, and `giant init helm` runs it alone. Discoverers
-can use everything a rule can; `ctx.run` results are cached the same way, so `cargo metadata`
-and `go list` only run again when their inputs change.
+`giant init` runs it after the built-in ones, and `giant init helm` runs it alone. Names come
+from the function, and the built-in `cargo`, `go` and `node` come first: a discoverer of your
+own with one of those names runs with `giant init`, but `giant init go` picks the built-in one.
+When two discoverers find a task with the same name in the same package, the first one wins.
+
+Discoverers can use everything a rule can. `ctx.run` results are cached the same way, so
+`cargo metadata` and `go list` only run again when their inputs change.

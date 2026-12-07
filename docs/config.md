@@ -30,6 +30,7 @@ sinks = ["file://.giant/events.jsonl"]
 
 ```toml
 dotenv = ".env"            # KEY=VALUE lines loaded into this package's tasks
+ignore_discovered = ["test"]   # tasks `giant init` shouldn't add (`"*"` for all)
 
 [env]
 RUST_LOG = "info"          # for every task in this package
