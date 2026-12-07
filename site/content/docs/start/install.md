@@ -1,12 +1,34 @@
 +++
 title = "Install"
-description = "giant is a single binary. There are no releases yet, so for now you build it from source."
+description = "giant is a single binary. Download a release, or build it with cargo or Nix."
 weight = 1
 +++
 
+## Download a release
+
+Each [release](https://github.com/giantdotbuild/giant/releases) has binaries for Linux and
+macOS. On Linux x86_64:
+
+```console
+$ curl -fsSL https://github.com/giantdotbuild/giant/releases/latest/download/giant-x86_64-unknown-linux-musl.tar.gz | tar xz
+$ sudo mv giant /usr/local/bin/
+```
+
+For other machines, swap the name in the URL:
+
+| Machine | File |
+|---|---|
+| Linux, x86_64 | `giant-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM | `giant-aarch64-unknown-linux-musl.tar.gz` |
+| macOS, Apple silicon | `giant-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `giant-x86_64-apple-darwin.tar.gz` |
+
+The Linux binaries are static, so they run on any distribution, NixOS and Alpine included. The
+macOS ones need macOS 11 or newer. Each file has a `.sha256` next to it.
+
 ## With cargo
 
-You need Rust 1.85 or newer:
+You need Rust 1.89 or newer:
 
 ```console
 $ cargo install --locked --git https://github.com/giantdotbuild/giant
@@ -36,5 +58,5 @@ There's bash, fish and nu too, see [the CLI reference](@/docs/reference/cli.md#c
 
 ## Platforms
 
-giant is developed and tested on Linux. It should work on macOS too, but I haven't used it there
-much yet. Windows isn't supported at the moment.
+giant is developed on Linux, and CI runs the tests on Linux and macOS. I haven't used it much on
+macOS myself yet. Windows isn't supported at the moment.

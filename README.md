@@ -35,13 +35,15 @@ just and make.
 
 ## 🚀 Quick start
 
-There are no releases yet, so build from a clone, with Rust 1.85+:
+Download a [release](https://github.com/giantdotbuild/giant/releases) (static on Linux, also for
+macOS), for example on Linux x86_64:
 
 ```bash
-cargo install --path . --locked
+curl -fsSL https://github.com/giantdotbuild/giant/releases/latest/download/giant-x86_64-unknown-linux-musl.tar.gz | tar xz
 ```
 
-If you happen to use Nix, there's a flake: `nix profile install .`
+Or build it with Rust 1.89+, `cargo install --locked --git https://github.com/giantdotbuild/giant`.
+If you happen to use Nix, there's a flake: `nix profile install github:giantdotbuild/giant`.
 
 Then, in a project:
 
@@ -140,7 +142,7 @@ The docs live at [giant.build](https://giant.build/docs/), and their source is i
 
 It's early days, so expect rough edges, and the config format and cache layout may still
 change. There's no sandboxing (a task can read files it didn't declare) and no remote
-execution, and only Linux is tested so far. That said, giant builds itself.
+execution, and CI tests Linux and macOS. That said, giant builds itself.
 
 Credit where it's due: [just](https://github.com/casey/just) for the argument syntax, Bazel
 and Buck2 for labels and Starlark, Pants for the idea behind `giant init`, and GNU make for the
