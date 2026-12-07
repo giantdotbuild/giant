@@ -229,8 +229,11 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
             let restored = restore(ctx, job, &result)?;
             ctx.bus.emit(Event::CacheHit { task: task.clone(), key: key.clone(), restored, narrowed });
             let digest = result.output_digest();
-            LastRun { label: task, key, output_digest: digest.clone(), parts, read, log: result.log.clone() }
-                .save(&ctx.state_dir, &job.label)?;
+            let unchanged = last.as_ref().is_some_and(|l| l.key == key && l.output_digest == digest);
+            if !unchanged {
+                LastRun { label: task, key, output_digest: digest.clone(), parts, read, log: result.log.clone() }
+                    .save(&ctx.state_dir, &job.label)?;
+            }
             let fresh = restored == 0 && last.is_some_and(|l| l.output_digest == digest);
             return Ok((if fresh { Status::Fresh } else { Status::Cached }, Some(digest)));
         }
