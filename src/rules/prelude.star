@@ -153,6 +153,10 @@ def discover_cargo(ctx):
                 _add(found, pkg, t["name"], entry)
             _add(found, pkg, "test", {"rule": "cargo_test", "crate": crate})
             _add(found, pkg, "lint", {"rule": "cargo_clippy", "crate": crate})
+    # A virtual workspace: `giant test` at the root runs every crate's.
+    if found and "" not in found:
+        _add(found, "", "test", {"description": "Test every crate", "deps": ["//...:test"]})
+        _add(found, "", "lint", {"description": "Clippy on every crate", "deps": ["//...:lint"]})
     return found
 
 def _go_name(path):

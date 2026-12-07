@@ -11,7 +11,7 @@ tasks they find, creating a `giant.toml` in each package that needs one.
 
 | Discoverer | Adds |
 |---|---|
-| `cargo` | per crate: a `cargo_binary` task per binary, `test` and `lint` |
+| `cargo` | per crate: a `cargo_binary` task per binary, `test` and `lint`; and root `test` and `lint` that run every crate's, when the root isn't a crate itself |
 | `go` | a `go_binary` task per main package, and `test` per module |
 | `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file |
 | `docker` | an `image` task per Dockerfile, depending on the binaries it copies in |

@@ -522,8 +522,34 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
         let note = format!("note: `giant {t}` runs your task; `giant --builtin {t}` runs the built-in command");
         println!("\n{}", style.dim(&note));
     }
-    // A hint for people, left out when piped (`giant list | fzf`).
-    if !first && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+    // For people, left out when piped (`giant list | fzf`): where the other
+    // packages' tasks are, and a hint.
+    let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    if tty && !all {
+        const SHOWN: usize = 12;
+        let others: Vec<(String, String)> = ws
+            .all_packages()?
+            .iter()
+            .filter(|p| p.rel != ctx && !p.rel.is_empty())
+            .map(|p| {
+                let names: Vec<&str> =
+                    p.tasks.iter().filter(|(n, t)| !t.hidden && !n.starts_with('_')).map(|(n, _)| n.as_str()).collect();
+                (format!("//{}", p.rel), names.join(" "))
+            })
+            .filter(|(_, names)| !names.is_empty())
+            .collect();
+        if !others.is_empty() {
+            println!("\n{}", style.bold("Other packages"));
+            let w = others.iter().take(SHOWN).map(|(p, _)| p.len()).max().unwrap_or(0);
+            for (p, names) in others.iter().take(SHOWN) {
+                println!("  {p:<w$}  {}", style.dim(names));
+            }
+            if others.len() > SHOWN {
+                println!("  {}", style.dim(&format!("and {} more", others.len() - SHOWN)));
+            }
+        }
+    }
+    if !first && tty {
         let more = if all { "" } else { " · giant list --all" };
         let hint = format!("◆ cached · giant <task> [args] to run · giant why <task>{more}");
         println!("\n{}", style.dim(&hint));

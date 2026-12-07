@@ -776,3 +776,14 @@ fn multi_value_arguments_in_inputs() {
     assert!(p.run(&["cat", "a.txt", "b.txt"]).ok().stdout.contains("ran"));
     assert!(!p.run(&["cat", "a.txt", "b.txt"]).ok().stdout.contains("ran"));
 }
+
+#[test]
+fn recursive_dep_skips_the_task_itself() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[task.test]\ndeps = ['//...:test']\n"),
+        ("a/giant.toml", "[task]\ntest = 'echo a-ran'\n"),
+        ("b/giant.toml", "[task]\ntest = 'echo b-ran'\n"),
+    ]);
+    let out = p.run(&["test"]).ok();
+    assert!(out.stdout.contains("a-ran") && out.stdout.contains("b-ran"), "{}", out.all());
+}

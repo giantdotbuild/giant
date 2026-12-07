@@ -11,7 +11,7 @@ $ giant init cargo
 ```
 
 That adds, in each crate's directory, a task per binary (`cargo_binary`), `test` (`cargo_test`)
-and `lint` (`cargo_clippy`). The root `giant.toml` keeps `fmt`, and `[workspace] inputs` gets
+and `lint` (`cargo_clippy`). The root gets `test` and `lint` that run every crate's, plus `fmt`, and `[workspace] inputs` gets
 `rust-toolchain.toml` or your Nix or devenv lock file if there is one.
 
 ```toml,name=crates/api/giant.toml

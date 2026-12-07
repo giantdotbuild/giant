@@ -37,8 +37,8 @@ comments.
 
 ## List and run
 
-`giant` on its own lists the tasks in the package you're in, and `giant list --all` lists every
-package:
+`giant` on its own lists the tasks in the package you're in, followed by the other packages and
+their task names. `giant list --all` lists everything in full:
 
 ```console
 $ giant list --all

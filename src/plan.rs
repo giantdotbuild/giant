@@ -6,7 +6,7 @@ use std::rc::Rc;
 use anyhow::{Context, Result, bail};
 
 use crate::config::TaskConfig;
-use crate::label::{self, Label};
+use crate::label::{self, Label, TaskRef};
 use crate::workspace::Workspace;
 
 pub struct Node {
@@ -104,6 +104,10 @@ impl Builder<'_> {
                 .resolve(&r, &key.0.pkg, Some(&key.0.name), false)
                 .with_context(|| format!("in deps of {}", key.0))?;
             for l in labels {
+                // `test` depending on `//...:test` means every other package's `test`.
+                if matches!(r, TaskRef::Recursive { .. }) && l == key.0 {
+                    continue;
+                }
                 let i = self.visit(l, args.to_vec())?;
                 if !deps.contains(&i) {
                     deps.push(i);

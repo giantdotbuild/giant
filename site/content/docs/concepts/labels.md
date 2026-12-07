@@ -31,6 +31,14 @@ run = "./deploy.sh"
 `//libs/auth` on its own, inside a task called `build`, means `//libs/auth:build`, which reads
 nicely for chains of builds.
 
+A pattern in `deps` skips the task itself, so a root task like this runs every other package's
+`test` (it's what `giant init` writes for a Rust workspace):
+
+```toml,name=giant.toml
+[task.test]
+deps = ["//...:test"]
+```
+
 ## On the command line
 
 ```console
