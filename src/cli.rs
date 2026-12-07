@@ -9,7 +9,7 @@ use crate::args;
 use crate::events::{self, Bus};
 use crate::exec;
 use crate::job::{Job, LastRun};
-use crate::label::{self, Label};
+use crate::label::{self, Label, TaskRef};
 use crate::plan::Plan;
 use crate::query;
 use crate::ui::{self, Style, Verbosity};
@@ -262,7 +262,10 @@ pub fn main() -> Result<i32> {
     match &cli.cmd {
         None => list(&ws, &ctx, false),
         Some(Cmd::List { all }) => list(&ws, &ctx, *all),
-        Some(Cmd::Run { tasks } | Cmd::External(tasks)) => execute(&cli, &ws, &parse_requests(&ws, &ctx, tasks)?),
+        Some(Cmd::Run { tasks } | Cmd::External(tasks)) => match package_only(&ws, &ctx, tasks)? {
+            Some(pkg) => list(&ws, &pkg, false),
+            None => execute(&cli, &ws, &parse_requests(&ws, &ctx, tasks)?),
+        },
         Some(Cmd::Why { task }) => why(&ws, &ctx, task),
         Some(Cmd::Log { task }) => log(&ws, &ctx, task),
         Some(Cmd::Query { expr }) => {
@@ -295,6 +298,15 @@ pub fn main() -> Result<i32> {
         Some(Cmd::Init { .. } | Cmd::Watch { .. } | Cmd::Completions { .. } | Cmd::Complete) => {
             unreachable!("handled above")
         }
+    }
+}
+
+/// `giant //svc/api`: a package without a task name lists that package's tasks.
+fn package_only(ws: &Workspace, ctx: &str, words: &[String]) -> Result<Option<String>> {
+    let [word] = words else { return Ok(None) };
+    match label::parse_ref(word, ctx) {
+        Ok(TaskRef::Exact { pkg, name: None }) if ws.package(&pkg)?.is_some() => Ok(Some(pkg)),
+        _ => Ok(None),
     }
 }
 

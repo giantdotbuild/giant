@@ -255,12 +255,12 @@ impl Workspace {
                 bail!("{}", unknown_task(name, &pkg))
             }
             TaskRef::Exact { pkg, name } => {
-                let Some(name) = name.as_deref().or(default_name) else {
-                    bail!("`//{pkg}` needs a task name, e.g. `//{pkg}:build`");
-                };
                 let p = self.package(pkg)?.with_context(|| {
                     format!("no package `//{pkg}` (no {} in {})", config::FILE_NAME, self.root.join(pkg).display())
                 })?;
+                let Some(name) = name.as_deref().or(default_name) else {
+                    bail!("`//{pkg}` needs a task name, e.g. `//{pkg}:build`");
+                };
                 match p.task(name) {
                     Some(n) => Ok(vec![Label::new(pkg.clone(), n)]),
                     None => bail!("{}", unknown_task(name, &p)),

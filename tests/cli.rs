@@ -787,3 +787,15 @@ fn recursive_dep_skips_the_task_itself() {
     let out = p.run(&["test"]).ok();
     assert!(out.stdout.contains("a-ran") && out.stdout.contains("b-ran"), "{}", out.all());
 }
+
+#[test]
+fn package_label_lists_its_tasks() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[task]\nfmt = 'true'\n"),
+        ("svc/api/giant.toml", "[task.deploy]\ndescription = 'Ship it'\nrun = 'echo deployed'\n"),
+    ]);
+    let out = p.run(&["//svc/api"]).ok();
+    assert!(out.stdout.contains("deploy") && out.stdout.contains("Ship it"), "{}", out.all());
+    assert!(!out.stdout.contains("deployed"), "{}", out.all());
+    assert_ne!(p.run(&["//nope"]).code, 0);
+}

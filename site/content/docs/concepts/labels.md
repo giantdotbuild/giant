@@ -47,8 +47,14 @@ $ giant //...:test
 $ giant //svc/...:lint
 ```
 
-`giant query` and `giant graph` also take a package on its own, like `//svc/api`, meaning every
-task in it.
+`giant //svc/api` on its own lists that package's tasks, the same as `giant` inside its
+directory. `giant query` and `giant graph` take a package on its own too, meaning every task in it.
+
+To run several tasks in one package, let the shell expand them:
+
+```console
+$ giant //crates/api:{lint,test}
+```
 
 ## Generated tasks
 

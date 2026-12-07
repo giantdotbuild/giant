@@ -11,6 +11,7 @@ giant                          list tasks in this package (and the root)
 giant <task> [args] [task...]  run tasks
 giant run <task> [args]        run tasks, when a name clashes with a command
 giant list [--all]             list tasks; --all for every package
+giant //pkg                    list the tasks in that package
 giant watch <task> [args]      run, then rerun whenever the task's files change
 giant why <task>               explain whether a task would run, and why
 giant log <task>               output of a cached task's last run
