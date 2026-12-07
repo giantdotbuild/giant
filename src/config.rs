@@ -51,6 +51,8 @@ pub struct CacheConfig {
     pub remote: Option<String>,
     /// Upload to the remote cache. Defaults to true; set false for read-only.
     pub upload: Option<bool>,
+    /// Point go (GOCACHEPROG) and sccache at the remote cache too.
+    pub compilers: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]

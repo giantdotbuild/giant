@@ -29,6 +29,8 @@ pub struct Job {
     /// Environment set by config (workspace, package, task), plus GIANT_* vars.
     pub env: BTreeMap<String, String>,
     pub cache: Option<CacheSpec>,
+    /// Set on the process but not part of the key: the compiler cache wiring.
+    pub tool_env: BTreeMap<String, String>,
     /// The `confirm` question, arguments filled in.
     pub confirm: Option<String>,
     pub interactive: bool,
@@ -151,6 +153,7 @@ impl Job {
             root: ws.root.clone(),
             cwd,
             env,
+            tool_env: ws.compiler_env(),
             cache,
             interactive: t.interactive,
             confirm,

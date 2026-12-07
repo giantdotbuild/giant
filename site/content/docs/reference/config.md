@@ -19,6 +19,7 @@ inputs = ["devenv.lock", "$RUSTFLAGS"]       # inputs of every cached task
 dir = ".cache/giant"                         # default: $GIANT_CACHE_DIR or ~/.cache/giant
 remote = "http://cache.internal:7878"        # GIANT_REMOTE_CACHE overrides
 upload = true                                # false: read only (GIANT_CACHE_UPLOAD overrides)
+compilers = false                            # true: go and sccache use the remote too (GIANT_CACHE_COMPILERS overrides)
 
 [workspace.events]
 sinks = ["file://.giant/events.jsonl"]

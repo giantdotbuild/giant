@@ -909,3 +909,32 @@ fn gocacheprog_stores_and_returns_bodies() {
     assert_eq!(next()["ID"], 4);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn compilers_setting_wires_go_and_sccache() {
+    let config = |on: bool| {
+        format!(
+            "[workspace]\n[workspace.cache]\nremote = 'http://127.0.0.1:1'\ncompilers = {on}\n[task]\nshow = 'echo \"[${{GOCACHEPROG-}}][${{RUSTC_WRAPPER-}}][${{SCCACHE_WEBDAV_ENDPOINT-}}][${{SCCACHE_WEBDAV_TOKEN-}}]\"'\n"
+        )
+    };
+    let p = Project::new(&[("giant.toml", &config(true)), ("bin/sccache", "#!/bin/sh\n")]);
+    let bin = p.root().join("bin");
+    let mut perms = std::fs::metadata(bin.join("sccache")).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+    std::fs::set_permissions(bin.join("sccache"), perms).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let show = |extra: &[(&str, &str)]| {
+        let mut c = p.cmd(&["show"]);
+        c.env("PATH", &path).env("GIANT_CACHE_TOKEN", "tok").env_remove("GOCACHEPROG").env_remove("RUSTC_WRAPPER");
+        c.envs(extra.iter().copied());
+        Run::from(c.output().unwrap()).ok().stdout
+    };
+    let on = show(&[]);
+    assert!(on.contains("cache gocacheprog]"), "{on}");
+    assert!(on.contains("[sccache][http://127.0.0.1:1/sccache][tok]"), "{on}");
+    assert!(show(&[("GIANT_CACHE_COMPILERS", "0")]).contains("[][][][]"));
+    // A wrapper you already set wins.
+    assert!(show(&[("RUSTC_WRAPPER", "mine")]).contains("[mine][]"));
+    std::fs::write(p.root().join("giant.toml"), config(false)).unwrap();
+    assert!(show(&[]).contains("[][][][]"));
+}

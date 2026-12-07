@@ -106,6 +106,11 @@ impl Store {
         base.join("giant")
     }
 
+    /// The remote's base URL and whether we upload to it.
+    pub fn remote(&self) -> Option<(&str, bool)> {
+        self.remote.as_ref().map(|r| (r.base.as_str(), r.upload))
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
