@@ -1,0 +1,11 @@
+{
+  "name": "giant",
+  "type": "light",
+  "colors": { "editor.foreground": "#1C1D20", "editor.background": "#F4F4F0" },
+  "tokenColors": [
+    {
+      "scope": ["comment", "punctuation.definition.comment", "entity.name.section", "meta.table", "support.type.property-name.table", "punctuation.definition.table", "punctuation.definition.array.table"],
+      "settings": { "foreground": "#7A7D82" }
+    }
+  ]
+}

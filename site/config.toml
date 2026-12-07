@@ -1,0 +1,19 @@
+base_url = "https://giant.build"
+title = "giant"
+description = "A task runner that caches. For small and medium-sized monorepos."
+compile_sass = false
+build_search_index = true
+# The docs show {{name}} argument syntax, so content is plain Markdown, never a template.
+skip_content_templating = ["**"]
+
+[markdown.highlighting]
+theme = "giant"
+extra_themes = ["giant-theme.json"]
+
+[search]
+include_title = true
+include_content = true
+
+[extra]
+# Used for the GitHub links, edit links and the install command.
+repo = "https://github.com/giantdotbuild/giant"

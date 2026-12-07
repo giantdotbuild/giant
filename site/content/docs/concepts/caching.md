@@ -1,0 +1,93 @@
++++
+title = "Caching"
+description = "Give a task inputs and it's cached: it only runs when what it reads changes, and its outputs come back from the cache otherwise."
+weight = 3
++++
+
+## Inputs make a task cached
+
+So far this is a task runner. The interesting bit is `inputs`:
+
+```toml,name=giant.toml
+[task.proto]
+run = "buf generate"
+inputs = ["proto/**/*.proto", "buf.gen.yaml"]
+outputs = ["gen/"]
+```
+
+Now giant hashes the files matching `inputs` together with the command. If nothing changed since
+a successful run, the task doesn't run, and if `gen/` was deleted or edited it's restored:
+
+```console
+$ giant proto
+✓ proto 412ms (no previous run)
+$ giant proto
+≡ proto up to date
+$ rm -rf gen && giant proto
+≡ proto cached
+```
+
+A task without `inputs` always runs, like a just recipe. That's on purpose: caching is something
+you opt into per task.
+
+## What goes into the key
+
+- the command, shell, arguments and working directory
+- the environment set in config (values are hashed)
+- the content of every file matching `inputs`
+- the value of each `$VAR` listed in `inputs`
+- the outputs of each cached dependency
+- the workspace inputs (below)
+
+Dependencies that rerun but produce the same outputs don't invalidate what comes after them.
+
+## Patterns
+
+Paths are relative to the package, and `//` makes them workspace-relative. A plain path matches a
+file or everything in a directory of that name. `!pattern` excludes, and a task's own outputs are
+always excluded. Files ignored by `.gitignore` are skipped when a glob finds them.
+
+Arguments work in patterns too. `outputs = ["target/{{profile}}/app"]` keeps each profile's
+output in its own place, and each is cached separately.
+
+## Outputs are restored exactly
+
+Declared outputs must exist after a successful run. On a cache hit, missing or modified outputs
+are restored, and files under the outputs that the cached run didn't produce are removed, so it
+looks the way that run left it. Two tasks shouldn't declare overlapping outputs, since restoring
+one would remove the other's files.
+
+Only successful runs are cached.
+
+## Workspace inputs
+
+Some files matter to every task, like the lock file that pins your toolchain. List them once:
+
+```toml,name=giant.toml
+[workspace]
+inputs = ["devenv.lock", "rust-toolchain.toml", "$RUSTFLAGS"]
+```
+
+Upgrading the compiler then invalidates everything, which is what you want. `giant init` adds the
+lock files it finds (`devenv.lock`, `flake.lock`, `rust-toolchain.toml`, `.tool-versions`).
+
+## Dep files
+
+With `depfile`, the command writes a Make-style dep file listing what it actually read. After
+that, a change to an input the dep file doesn't mention is still a cache hit. Adding or removing
+an input file is always a miss. A dep file narrows the inputs and never extends them. The cargo
+rules use cargo's own dep files this way.
+
+## The catch
+
+There's no sandbox. The cache is only as good as `inputs`, so a task that reads a file it doesn't
+declare can get a stale hit. When unsure, declare a whole directory, or use a
+[rule](@/docs/concepts/rules.md) that asks the tool what it reads.
+
+`giant why <task>` tells you what would make a task run, and `giant log <task>` shows the last
+run's output, even after a cache hit.
+
+## Where the cache lives
+
+Locally in `~/.cache/giant` (or `$GIANT_CACHE_DIR`), shared by every checkout on the machine. To
+share it with CI and colleagues, see [Sharing a cache](@/docs/guides/remote-cache.md).

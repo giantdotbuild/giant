@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block body %}
+{{<site_header repo={config.extra.repo} />}}
+<main id="main">
+<section class="wrap hero">
+  <h1>A task runner that grows into a build tool.</h1>
+  <p class="lead">Start with commands in a <code>giant.toml</code>, about as simple as a justfile. When a task gets slow, tell giant what it reads and writes, and it only reruns when those files change, restoring outputs from a cache you can share with CI.</p>
+  <div class="hero-actions">
+    <a class="button" href="/docs/start/install/">Get started <span aria-hidden="true">→</span></a>
+    <div class="install" data-copy="Copy install command"><span class="prompt">$</span> <code>cargo install --locked --git {{ config.extra.repo }}</code></div>
+  </div>
+</section>
+
+<div class="giant">
+  <div class="wrap">
+    <div class="giant-word" aria-hidden="true">GIANT</div>
+    <svg class="giant-figure" aria-hidden="true" width="20" height="52" viewBox="0 0 22 58" fill="none" stroke="#E4572E" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="6" r="4.5"/><path d="M11 11v22M11 16l-8 10M11 16l8 10M11 33l-7 24M11 33l7 24"/></svg>
+  </div>
+  <div class="ground"></div>
+</div>
+
+<section class="wrap section-first" aria-label="How it works">
+  <div class="grid">
+    <div class="card">
+      <div class="label">01 · Describe</div>
+      <h3>Write down your tasks.</h3>
+      <p><code>giant init</code> finds your crates, Go binaries, npm scripts, Dockerfiles and flakes, and writes tasks for them next to the code. Or write a few lines by hand.</p>
+    </div>
+    <div class="card">
+      <div class="label">02 · Declare</div>
+      <h3>Say what a task reads.</h3>
+      <p>Add <code>inputs</code> and <code>outputs</code>, or use a rule that asks cargo or go. The cache key is the command plus the content of every input.</p>
+    </div>
+    <div class="card">
+      <div class="label">03 · Run</div>
+      <h3>Only what changed, runs.</h3>
+      <p>Tasks whose inputs are unchanged are skipped, and their outputs restored from the cache, yours or a shared one CI fills.</p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap section">
+  <h2>Mostly TOML. Starlark when TOML runs out.</h2>
+  <p class="section-intro">Most packages are a few lines. When writing input lists by hand gets old, a rule works them out, and you can write your own in Starlark.</p>
+  <div class="panels">
+    <figure class="panel">
+      <div class="panel-name">services/api/giant.toml</div>
+<pre><code><span class="dim">[task.proto]</span>
+run = "buf generate"
+inputs = ["proto/**/*.proto", "buf.gen.yaml"]
+outputs = ["gen/"]
+
+<span class="dim">[task.build]</span>
+rule = "cargo_binary"
+crate = "api"
+deps = [":proto"]
+
+<span class="dim">[task.deploy]</span>
+args = ["env", "region=eu-north-1"]
+deps = ["build"]
+run = "./scripts/deploy.sh {{ "{{" }}env}} {{ "{{" }}region}}"</code></pre>
+      <figcaption>A cached command, a rule that asks cargo which files matter, and a plain script. <code>giant deploy prod</code> builds first.</figcaption>
+    </figure>
+    <figure class="panel">
+      <div class="panel-name">tools/images.star</div>
+<pre><code><span class="dim"># One cached task per image, so a changed
+# image only reruns its own.</span>
+def images(ctx):
+    tasks = []
+    for src in ctx.glob(["img/*.png"]):
+        name = src.removeprefix("img/").removesuffix(".png")
+        out = "out/{}.png".format(name)
+        tasks.append(task(
+            name = name,
+            run = [["pngquant", src, "-o", out]],
+            inputs = [src],
+            outputs = [out],
+        ))
+    return tasks</code></pre>
+      <figcaption>A rule is a function that returns tasks. Use it with <code>rule = "//tools/images.star:images"</code>.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="wrap section">
+  <h2>What you get.</h2>
+  <div class="features">
+    <div class="feature"><h3>A content-addressed cache</h3><p>Results are stored by the hash of what went in, shared by every checkout on the machine. Outputs are restored, so a hit looks just like a run.</p></div>
+    <div class="feature"><h3>A shared cache in one command</h3><p><code>giant cache serve</code> is a small HTTP cache server. CI fills it and everyone else gets hits. Any server that handles <code>GET</code> and <code>PUT</code> works too.</p></div>
+    <div class="feature"><h3>Affected-only CI</h3><p><code>giant affected --since main test --run</code> runs only the tests a change can reach.</p></div>
+    <div class="feature"><h3>Discovery that's safe to rerun</h3><p><code>giant init</code> adds tasks for new code and leaves the ones you've edited alone. <code>--check</code> fails CI when something's missing.</p></div>
+    <div class="feature"><h3>Your tools, as they are</h3><p>A Rust task runs cargo, a Go task runs go. One jobserver keeps <code>-j</code> honest across giant, make and cargo.</p></div>
+    <div class="feature"><h3>Answers about the graph</h3><p><code>giant why build</code> says what changed. <code>giant query "rdeps(//libs/auth:build)"</code> says who depends on it.</p></div>
+  </div>
+</section>
+
+<section class="wrap section split">
+  <div>
+    <h2>Most of the work, you never wait for.</h2>
+    <p>Change one crate and giant reruns the tasks that read it. Everything else is up to date, or comes from the cache.</p>
+  </div>
+<pre class="terminal"><code><span class="prompt">$</span> giant why //crates/api:test
+crates/api:test: will run
+  - file crates/auth/src/lib.rs changed
+<span class="prompt">$</span> giant //...:test
+<span class="t-hi">✓</span> crates/api:test    142ms <span class="t-dim">(file crates/auth/src/lib.rs changed)</span>
+<span class="t-hi">✓</span> crates/auth:test   141ms <span class="t-dim">(file crates/auth/src/lib.rs changed)</span>
+<span class="t-dim">≡</span> crates/core:test   up to date
+<span class="t-hi">✓</span> crates/worker:test 128ms <span class="t-dim">(file crates/auth/src/lib.rs changed)</span>
+done 3 ran, 1 cached in 417ms</code></pre>
+</section>
+
+<section class="wrap section">
+  <div class="cta">
+    <div>
+      <h2>Familiar, if you've been here before.</h2>
+      <p>If you've used just or make, the tasks will feel like home. Labels and Starlark come from Bazel and Buck2, without the BUILD files everywhere.</p>
+    </div>
+    <a class="button" href="/docs/start/first-tasks/">Your first tasks <span aria-hidden="true">→</span></a>
+  </div>
+</section>
+</main>
+{{<site_footer repo={config.extra.repo} />}}
+{% endblock %}

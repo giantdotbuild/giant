@@ -5,6 +5,8 @@
     pkgs.jq
     # For trying the go discoverer and go_binary against a real toolchain.
     pkgs.go
+    # Builds the website in site/.
+    pkgs.zola
   ];
 
   languages.rust = {

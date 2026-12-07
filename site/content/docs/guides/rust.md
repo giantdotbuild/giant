@@ -1,0 +1,69 @@
++++
+title = "Rust workspaces"
+description = "Per-crate build, test and clippy tasks that only rerun when that crate or one of its local dependencies changes."
+weight = 1
++++
+
+## Set it up
+
+```console
+$ giant init cargo
+```
+
+That adds, in each crate's directory, a task per binary (`cargo_binary`), `test` (`cargo_test`)
+and `lint` (`cargo_clippy`). The root `giant.toml` keeps `fmt`, and `[workspace] inputs` gets
+`rust-toolchain.toml` or your Nix or devenv lock file if there is one.
+
+```toml,name=crates/api/giant.toml
+[task.api]
+rule = "cargo_binary"
+
+[task.lint]
+rule = "cargo_clippy"
+crate = "api"
+
+[task.test]
+rule = "cargo_test"
+crate = "api"
+```
+
+## What the rules look at
+
+The inputs of each task are the crate's directory and those of every local crate it depends on,
+from `cargo metadata`, plus `Cargo.lock`. `cargo_binary` also reads cargo's dep file, so an
+edit to a file the binary doesn't compile is still a hit. `cargo_clippy` adds `clippy.toml`.
+Nested `target/` directories (say, a guest crate that `build.rs` builds) are left out.
+
+`cargo_binary` builds with `--release` by default; `profile = "dev"` changes that.
+
+## Running
+
+```console
+$ giant //...:test      # every crate's tests
+$ giant //...:lint
+$ giant //crates/api:api
+```
+
+Edit one crate and the next `//...:test` reruns that crate and the crates that depend on it. The
+rest are up to date.
+
+## Where it helps, and where it doesn't
+
+giant leaves compiling to cargo. It decides whether to run `cargo test -p crate` at all. So the
+win is in the runs where most crates didn't change: those are skipped entirely, tests included,
+where `cargo test --workspace` would compile-check everything and run every test again.
+
+When a crate that everything depends on changes, most tasks rerun, and since each one is a
+separate `cargo` invocation they queue on cargo's lock on `target/`. Expect that to take about as
+long as `cargo test --workspace`. I'd like to improve on that, but for now that's how it is.
+
+## Formatting
+
+`cargo fmt` is fast and touches every crate, so it stays a plain root task. For CI, a cached
+check is cheap to add:
+
+```toml,name=giant.toml
+[task.fmt-check]
+run = "cargo fmt --check"
+inputs = ["**/*.rs", "rustfmt.toml"]
+```

@@ -30,7 +30,7 @@ before it gives anything back. giant is meant for the space in between: monorepo
 of services and a few gigabytes, where five-minute onboarding and fast no-op runs matter more
 than hermetic sandboxing.
 
-[Why giant](docs/why.md) has the longer version and how it compares to Bazel, Buck2, Nx, Pants,
+[Why giant](https://giant.build/why/) has the longer version and how it compares to Bazel, Buck2, Nx, Pants,
 just and make.
 
 ## 🚀 Quick start
@@ -128,12 +128,12 @@ $ giant graph //svc/api:build --format dot
 
 ## Docs
 
-- [Guide](docs/guide.md) - setting giant up, from one task to a monorepo
-- [Operations](docs/operations.md) - CI, the shared cache, troubleshooting
-- [Commands](docs/commands.md)
-- [giant.toml reference](docs/config.md)
-- [Rules and discoverers](docs/rules.md)
-- [Why giant](docs/why.md)
+The docs live at [giant.build](https://giant.build/docs/), and their source is in [site/](site/):
+
+- [Your first tasks](https://giant.build/docs/start/first-tasks/) - from `giant init` to a cached run
+- [Caching](https://giant.build/docs/concepts/caching/) - inputs, outputs and what goes into a key
+- [Sharing a cache](https://giant.build/docs/guides/remote-cache/) and [CI](https://giant.build/docs/guides/ci/)
+- [giant.toml](https://giant.build/docs/reference/config/), [rules](https://giant.build/docs/reference/rules/) and [CLI](https://giant.build/docs/reference/cli/) reference
 
 ## Status
 

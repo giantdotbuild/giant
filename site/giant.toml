@@ -1,0 +1,10 @@
+[task.build]
+description = "Build the website into public/"
+run = "zola build"
+inputs = ["config.toml", "giant-theme.json", "content/", "templates/", "static/"]
+outputs = ["public/"]
+
+[task.serve]
+description = "Serve the website on localhost, rebuilding on changes"
+run = "zola serve"
+interactive = true

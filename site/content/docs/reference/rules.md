@@ -1,0 +1,39 @@
++++
+title = "Built-in rules"
+description = "The rules giant ships with, and the discoverers giant init runs."
+weight = 2
++++
+
+## Rules
+
+| Rule | Attributes | What it does |
+|---|---|---|
+| `cargo_binary` | `crate` (task name), `bin` (crate), `profile` (`release`) | `cargo build -p crate --bin bin`. Inputs: the crate and every local crate it depends on, plus `Cargo.lock`. Uses cargo's dep file. |
+| `cargo_test` | `crate` (task name) | `cargo test -p crate`, with the same inputs |
+| `cargo_clippy` | `crate` (task name) | `cargo clippy -p crate --all-targets -- -D warnings`, with the same inputs plus `clippy.toml` |
+| `go_binary` | `package` (`.`), `out` (`bin/<task name>`) | `go build -o out package`. Inputs: the files of every package in your module that it imports, plus `go.mod` and `go.sum`. |
+
+`profile` takes `release`, `dev` (or `debug`), or the name of a custom cargo profile.
+
+```toml,name=crates/api/giant.toml
+[task.apid]
+rule = "cargo_binary"
+crate = "api"
+bin = "apid"
+profile = "dev"
+```
+
+## Discoverers
+
+Run by `giant init`, in this order.
+
+| Name | Looks for | Adds |
+|---|---|---|
+| `cargo` | `Cargo.toml` | per crate: a `cargo_binary` task per binary, `test` and `lint` |
+| `go` | `go.mod` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
+| `node` | `package.json` | a task per script, with npm, pnpm, yarn or bun depending on the lock file |
+| `docker` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | an `image` task running `docker build`, depending on the cargo and Go binaries it copies in |
+| `nix` | `flake.nix` | a `nix-<package>` task per package for this system, running `nix build .#<package>`, if `nix` is installed |
+
+Image and Nix tasks aren't cached by giant. Your own discoverers go in `[workspace] discover`, see
+[Writing a rule](@/docs/guides/writing-a-rule.md#discoverers).

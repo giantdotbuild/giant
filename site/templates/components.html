@@ -1,0 +1,47 @@
+{% component github_icon() %}<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-4 1.5-4-2-6-2.5M15 21v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6.2 0C6.6 2.8 5.6 3.1 5.6 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4.2 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>{% endcomponent github_icon %}
+
+{% component site_header(repo: string) %}
+<header class="wrap site-header">
+  <a class="wordmark" href="/">giant</a>
+  <nav class="site-nav" aria-label="Main">
+    <a href="/docs/">Docs</a>
+    <a href="/docs/reference/rules/">Rules</a>
+    <a href="/docs/guides/remote-cache/">Remote cache</a>
+    <a href="/why/">Why giant</a>
+    <a class="button-quiet" href="{{ repo }}">{{<github_icon />}} GitHub</a>
+  </nav>
+</header>
+{% endcomponent site_header %}
+
+{% component site_footer(repo: string) %}
+<footer class="wrap site-footer">
+  <div class="cols">
+    <div>
+      <a class="wordmark" href="/">giant</a>
+      <p class="tagline">A task runner that caches, for small and medium-sized monorepos.</p>
+    </div>
+    <nav aria-labelledby="f-docs">
+      <h2 id="f-docs">Documentation</h2>
+      <ul>
+        <li><a href="/docs/start/install/">Guide</a></li>
+        <li><a href="/docs/reference/config/">Reference</a></li>
+        <li><a href="/docs/reference/starlark/">Starlark API</a></li>
+        <li><a href="/docs/reference/cli/">CLI</a></li>
+      </ul>
+    </nav>
+    <nav aria-labelledby="f-project">
+      <h2 id="f-project">Project</h2>
+      <ul>
+        <li><a href="{{ repo }}">GitHub</a></li>
+        <li><a href="/why/">Why giant</a></li>
+      </ul>
+    </nav>
+    <nav aria-labelledby="f-community">
+      <h2 id="f-community">Community</h2>
+      <ul>
+        <li><a href="{{ repo }}/issues">Issues</a></li>
+      </ul>
+    </nav>
+  </div>
+</footer>
+{% endcomponent site_footer %}

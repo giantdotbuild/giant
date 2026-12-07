@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block body %}
+{% set doc = page or section %}
+{% set path = doc.relative_path %}
+{% set docs = get_section(path="docs/_index.md") %}
+{% if "reference/starlark" in path %}{% set tab = "starlark" %}
+{% elif "reference/cli" in path %}{% set tab = "cli" %}
+{% elif "reference/" in path %}{% set tab = "reference" %}
+{% else %}{% set tab = "guide" %}{% endif %}
+
+<header class="docs-header">
+  <a class="docs-brand" href="/"><span class="wordmark">giant</span><span>Docs</span></a>
+  <div class="search" role="search">
+    <label>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5A5D62" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <span class="sr-only">Search the docs</span>
+      <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-controls="search-results">
+      <kbd aria-hidden="true">/</kbd>
+    </label>
+    <ul id="search-results" class="search-results" aria-label="Search results"></ul>
+  </div>
+  <nav class="docs-tabs" aria-label="Docs sections">
+    <a href="/docs/start/install/" {% if tab == "guide" %}aria-current="true"{% endif %}>Guide</a>
+    <a href="/docs/reference/config/" {% if tab == "reference" %}aria-current="true"{% endif %}>Reference</a>
+    <a href="/docs/reference/starlark/" {% if tab == "starlark" %}aria-current="true"{% endif %}>Starlark API</a>
+    <a href="/docs/reference/cli/" {% if tab == "cli" %}aria-current="true"{% endif %}>CLI</a>
+  </nav>
+</header>
+
+<div class="docs">
+  <div class="sidebar">
+    <nav aria-label="Documentation">
+      {% set_global flat = [] %}
+      {% for s in docs.subsections %}
+      {% set sec = get_section(path=s) %}
+      <div>
+        <h2>{{ sec.title }}</h2>
+        <ul>
+          {% for p in sec.pages %}
+          {% set_global flat = [...flat, p] %}
+          <li><a href="{{ p.permalink }}" {% if p.permalink == doc.permalink %}aria-current="page"{% endif %}>{{ p.title }}</a></li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endfor %}
+    </nav>
+  </div>
+
+  <main class="docs-main" id="main">
+    <article class="prose">
+      {% if page %}
+      <div class="crumb">Docs <span aria-hidden="true">›</span> {% set parent = get_section(path=page.ancestors[-1]) %}{{ parent.title }}</div>
+      {% endif %}
+      <h1>{{ doc.title }}</h1>
+      {% if doc.description %}<p class="lead">{{ doc.description }}</p>{% endif %}
+      {{ doc.content | safe }}
+
+      {% if page %}
+      {% for p in flat %}{% if p.permalink == page.permalink %}{% set_global i = loop.index0 %}{% endif %}{% endfor %}
+      <nav class="pager" aria-label="Previous and next page">
+        {% if i > 0 %}{% set prev = flat[i - 1] %}
+        <a href="{{ prev.permalink }}"><small>← Previous</small><strong>{{ prev.title }}</strong></a>
+        {% endif %}
+        {% if i + 1 < flat | length %}{% set next = flat[i + 1] %}
+        <a class="next" href="{{ next.permalink }}"><small>Next →</small><strong>{{ next.title }}</strong></a>
+        {% endif %}
+      </nav>
+      {% endif %}
+    </article>
+  </main>
+
+  {% if page %}
+  <aside class="toc" aria-label="On this page">
+    {% if page.toc %}
+    <h2>On this page</h2>
+    <ul>
+      {% for h in page.toc %}<li><a href="#{{ h.id }}">{{ h.title }}</a></li>{% endfor %}
+    </ul>
+    {% endif %}
+    <a class="edit" href="{{ config.extra.repo }}/edit/main/site/content/{{ page.relative_path }}">Edit this page <span aria-hidden="true">↗</span></a>
+  </aside>
+  {% endif %}
+</div>
+{% endblock %}
