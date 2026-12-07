@@ -18,3 +18,11 @@ jobs:
           components: clippy, rustfmt
       # giant checks itself: fmt, clippy and the tests.
       - run: cargo run --locked -- check
+
+  # The oldest Rust we say giant builds with (rust-version in Cargo.toml).
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89
+      - run: cargo check --locked
