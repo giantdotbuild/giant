@@ -669,6 +669,15 @@ fn gc_a_directory_outside_a_workspace() {
 }
 
 #[test]
+fn dash_c_with_cache_gc_trims_the_workspace_cache() {
+    let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n"), ("cas/ab/abcdef", "mine\n")]);
+    p.run(&["count"]).ok();
+    let out = p.run(&["-C", p.dir.path().to_str().unwrap(), "cache", "gc", "--max-size", "0"]).ok();
+    assert!(out.stdout.starts_with("removed"), "{}", out.all());
+    assert!(p.dir.path().join("cas/ab/abcdef").exists());
+}
+
+#[test]
 fn init_reports_broken_rule_tasks() {
     let p = Project::new(&[
         ("giant.toml", "[workspace]\n[task.old]\nrule = '//r.star:gone'\n"),

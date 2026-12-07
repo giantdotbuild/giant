@@ -53,7 +53,7 @@ struct Cli {
     #[arg(short = 'n', long, global = true)]
     dry_run: bool,
     /// Run as if started in this directory
-    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    #[arg(short = 'C', long = "directory", global = true, value_name = "DIR")]
     dir: Option<PathBuf>,
     /// Use the built-in command even if a task has the same name
     #[arg(long, global = true)]
@@ -145,7 +145,7 @@ enum CacheCmd {
         #[arg(long, value_parser = parse_age, default_value = "30d")]
         max_age: std::time::Duration,
         /// Trim this directory instead of the workspace's cache, e.g. a cache server's
-        #[arg(long)]
+        #[arg(long = "dir")]
         dir: Option<PathBuf>,
     },
     /// Print the cache directory
@@ -157,7 +157,7 @@ enum CacheCmd {
         #[arg(long, default_value = "127.0.0.1:7878")]
         addr: String,
         /// Directory to serve [default: the local cache directory]
-        #[arg(long)]
+        #[arg(long = "dir")]
         dir: Option<PathBuf>,
         /// Require `Authorization: Bearer <token>` (clients set GIANT_CACHE_TOKEN)
         #[arg(long, env = "GIANT_CACHE_TOKEN", hide_env_values = true)]
@@ -169,7 +169,7 @@ enum CacheCmd {
 }
 
 /// Flags that take a separate value, so the word after them isn't a command.
-const VALUE_FLAGS: [&str; 5] = ["-j", "--jobs", "--events", "-C", "--dir"];
+const VALUE_FLAGS: [&str; 5] = ["-j", "--jobs", "--events", "-C", "--directory"];
 
 /// Built-in command names and aliases.
 fn builtins() -> Vec<String> {
@@ -202,14 +202,16 @@ fn is_task_name(dir: &Path, name: &str) -> bool {
     ws.context_package(dir).is_ok_and(|ctx| is_task(&ws, &ctx, name))
 }
 
-/// The value of `-C`/`--dir` among `flags`, in any of its spellings.
+/// The value of `-C`/`--directory` among `flags`, in any of its spellings.
 fn dir_flag(flags: &[String]) -> Option<&str> {
     let mut it = flags.iter().map(String::as_str);
     let mut found = None;
     while let Some(a) = it.next() {
-        if a == "-C" || a == "--dir" {
+        if a == "-C" || a == "--directory" {
             found = it.next();
-        } else if let Some(v) = a.strip_prefix("--dir=").or_else(|| a.strip_prefix("-C").filter(|v| !v.is_empty())) {
+        } else if let Some(v) =
+            a.strip_prefix("--directory=").or_else(|| a.strip_prefix("-C").filter(|v| !v.is_empty()))
+        {
             found = Some(v);
         }
     }
@@ -235,8 +237,8 @@ fn shadow_builtins(mut argv: Vec<String>) -> Vec<String> {
 
 pub fn main() -> Result<i32> {
     let cli = Cli::parse_from(shadow_builtins(std::env::args().collect()));
-    // Before resolving the working directory: their own `--dir` also fills the
-    // global `-C, --dir`, and the server's may not exist yet.
+    // Before resolving the working directory: these work outside a workspace,
+    // and the server's directory may not exist yet.
     match &cli.cmd {
         Some(Cmd::Cache { cmd: CacheCmd::Serve { addr, dir, token, read_token } }) => {
             let dir = dir.clone().unwrap_or_else(crate::cache::Store::default_dir);
@@ -814,7 +816,7 @@ mod tests {
     #[test]
     fn dir_flag_spellings() {
         assert_eq!(dir_flag(&argv("giant -C a")), Some("a"));
-        assert_eq!(dir_flag(&argv("giant --dir=b")), Some("b"));
+        assert_eq!(dir_flag(&argv("giant --directory=b")), Some("b"));
         assert_eq!(dir_flag(&argv("giant -Cc -f")), Some("c"));
         assert_eq!(dir_flag(&argv("giant -f")), None);
     }
