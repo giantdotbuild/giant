@@ -19,6 +19,8 @@ pub struct Package {
     pub rel: String,
     pub dir: PathBuf,
     pub env: BTreeMap<String, String>,
+    /// Workspace-relative path of the `dotenv` file, if any.
+    pub dotenv: Option<String>,
     pub tasks: BTreeMap<String, Rc<TaskConfig>>,
     aliases: HashMap<String, String>,
 }
@@ -178,6 +180,8 @@ impl Workspace {
     fn build_package(&self, rel: String, cfg: Config) -> Result<Package> {
         let dir = self.root.join(&rel);
         let mut env = BTreeMap::new();
+        let dotenv =
+            cfg.dotenv.as_deref().map(|d| crate::label::normalize(&crate::label::join(&rel, d))).transpose()?;
         if let Some(dotenv) = &cfg.dotenv {
             let path = dir.join(dotenv);
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -198,7 +202,7 @@ impl Workspace {
         if let Some(a) = aliases.keys().find(|a| tasks.contains_key(*a)) {
             bail!("alias `{a}` in //{rel} shadows a task with the same name");
         }
-        Ok(Package { rel, dir, env, tasks, aliases })
+        Ok(Package { rel, dir, env, dotenv, tasks, aliases })
     }
 
     /// The package containing `cwd`: the nearest ancestor with a `giant.toml`.

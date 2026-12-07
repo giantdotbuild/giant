@@ -162,11 +162,20 @@ pub fn affected(ws: &Workspace, since: &str, names: &[String]) -> Result<Vec<Lab
 
 /// Tasks whose inputs include a changed file, plus everything depending on
 /// them. Tasks without declared inputs count every file in their package.
-/// A changed `giant.toml` affects all tasks in its package; the root one,
-/// whose env reaches every task, affects everything.
+/// A changed `giant.toml` or `dotenv` file affects all tasks in its package;
+/// the root ones, whose env reaches every task, affect everything.
 pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Result<Vec<Label>> {
-    let pkgs: Vec<String> = ws.all_packages()?.iter().map(|p| p.rel.clone()).collect();
-    if changed.iter().any(|f| f == config::FILE_NAME) {
+    let all = ws.all_packages()?;
+    let pkgs: Vec<String> = all.iter().map(|p| p.rel.clone()).collect();
+    let config_changed: BTreeSet<&str> = all
+        .iter()
+        .filter(|p| {
+            let files = [Some(label::join(&p.rel, config::FILE_NAME)), p.dotenv.clone()];
+            files.into_iter().flatten().any(|f| changed.contains(&f))
+        })
+        .map(|p| p.rel.as_str())
+        .collect();
+    if config_changed.contains("") {
         return Ok(filter_names(all_labels(ws)?, names));
     }
     let owner = |f: &str| pkgs.iter().filter(|p| label::is_under(f, p)).max_by_key(|p| p.len()).cloned();
@@ -179,7 +188,7 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
     let plan = Plan::build(ws, &requests(&all_labels(ws)?))?;
     let mut hit = vec![false; plan.nodes.len()];
     for (i, n) in plan.nodes.iter().enumerate() {
-        let toml = label::join(&n.label.pkg, config::FILE_NAME);
+        let pkg = n.label.pkg.as_str();
         hit[i] = match &n.task.inputs {
             Some(inputs) => {
                 // An argument can take any value, so it matches any path segment.
@@ -187,10 +196,10 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
                     args::parse_spec(&n.task.args)?.iter().map(|p| (p.name().to_string(), vec!["*".into()])).collect();
                 let (inc, exc, _) = crate::job::split_inputs(&args::substitute_list(inputs, &any, &[])?, &n.label.pkg)?;
                 let globs = Globs::new(&inc, &exc)?;
-                ws_changed || changed.iter().any(|f| *f == toml || globs.is_match(f))
+                ws_changed || changed.iter().any(|f| globs.is_match(f))
             }
-            None => owners.iter().any(|o| o.as_deref() == Some(n.label.pkg.as_str())),
-        };
+            None => owners.iter().any(|o| o.as_deref() == Some(pkg)),
+        } || config_changed.contains(pkg);
     }
     // Nodes are in dependency order, so one pass propagates to dependents.
     for i in 0..plan.nodes.len() {
@@ -274,6 +283,19 @@ mod tests {
             "[workspace]\n[task.build]\nargs = ['p=dev']\nrun = 'b'\ninputs = ['src/{{p}}/**']\n",
         )]);
         assert_eq!(names(affected_by(&ws, &["src/release/a.rs".into()], &[]).unwrap()), ["build"]);
+    }
+
+    #[test]
+    fn dotenv_changes_affect_their_package() {
+        let (_t, ws) = ws(&[
+            ("giant.toml", "dotenv = '.env'\n[workspace]\n[task.r]\nrun = 'r'\ninputs = ['r.txt']\n"),
+            (".env", "A=1\n"),
+            ("p/giant.toml", "dotenv = '../p.env'\n[task.t]\nrun = 't'\ninputs = ['t.txt']\n"),
+            ("p.env", "B=1\n"),
+        ]);
+        let a = |f: &str| names(affected_by(&ws, &[f.to_string()], &[]).unwrap());
+        assert_eq!(a("p.env"), ["p:t"]);
+        assert_eq!(a(".env"), ["r", "p:t"]);
     }
 
     #[test]
