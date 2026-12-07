@@ -473,27 +473,29 @@ fn complete(cwd: &Path) {
 /// waited out.
 fn watch(cli: &Cli, cwd: &Path, words: &[String]) -> Result<i32> {
     let style = Style::detect();
-    let mut root = cwd.to_path_buf();
-    let mut patterns = crate::watch::patterns(&[]);
+    let mut root = crate::watch::fallback_root(cwd);
+    let mut watched = crate::watch::watched(&[]);
     loop {
-        let round = || -> Result<(PathBuf, crate::watch::Patterns)> {
+        let mut before_inputs = None;
+        let mut round = || -> Result<()> {
             let ws = Workspace::discover(cwd)?;
             let ctx = ws.context_package(cwd)?;
             let (plan, jobs) = prepare(&ws, &parse_requests(&ws, &ctx, words)?)?;
-            let patterns = crate::watch::patterns(&jobs);
+            (root, watched) = (ws.root.clone(), crate::watch::watched(&jobs));
+            before_inputs = crate::watch::snapshot(&root, &watched.inputs).ok();
             execute_plan(cli, &ws, &plan, jobs)?;
-            Ok((ws.root.clone(), patterns))
+            Ok(())
         };
-        match round() {
-            Ok(r) => (root, patterns) = r,
-            Err(e) => eprintln!("{} {e:#}", style.red("error:")),
+        if let Err(e) = round() {
+            eprintln!("{} {e:#}", style.red("error:"));
         }
         if crate::signals::interrupted() {
             return Ok(130);
         }
         eprintln!("{}", style.dim("watching for changes (ctrl-c to stop)"));
-        let before = crate::watch::snapshot(&root, &patterns)?;
-        if !crate::watch::wait_for_change(&root, &patterns, before)? {
+        let after = crate::watch::snapshots(&root, &watched);
+        let before = after.map(|(inputs, owned)| (before_inputs.unwrap_or(inputs), owned));
+        if !crate::watch::wait_for_change(&root, &watched, before) {
             return Ok(130);
         }
     }

@@ -526,25 +526,32 @@ fn remote_cache_shares_between_machines() {
     assert!(r.stdout.contains("ran-") && !r.stderr.contains("upload failed"), "{}", r.all());
 }
 
+fn quiet(mut c: Command) -> Command {
+    c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c
+}
+
+/// Waits up to 10s for a file to hold `want`.
+fn file_becomes(path: &Path, want: &str) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(10) {
+        if fs::read_to_string(path).is_ok_and(|s| s == want) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
 #[test]
 fn watch_reruns_on_change() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let p = Project::new(&[
         ("giant.toml", "[task.t]\nrun = 'cat in.txt >> log.txt'\ninputs = ['in.txt']\n"),
         ("in.txt", "one\n"),
     ]);
-    let mut child =
-        p.cmd(&["watch", "t"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
-    let wait_for = |want: &str| {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
-            if fs::read_to_string(p.root().join("log.txt")).is_ok_and(|s| s == want) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
-    };
+    let mut child = quiet(p.cmd(&["watch", "t"])).spawn().unwrap();
+    let wait_for = |want: &str| file_becomes(&p.root().join("log.txt"), want);
     let first = wait_for("one\n");
     // Let the watcher take its snapshot before changing anything.
     std::thread::sleep(Duration::from_millis(500));
@@ -553,6 +560,33 @@ fn watch_reruns_on_change() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(first && second, "log: {:?}", fs::read_to_string(p.root().join("log.txt")));
+}
+
+#[test]
+fn watch_catches_edits_made_during_a_run() {
+    let p = Project::new(&[
+        ("giant.toml", "[task.t]\nrun = 'cat in.txt >> log.txt && sleep 1'\ninputs = ['in.txt']\n"),
+        ("in.txt", "one\n"),
+    ]);
+    let mut child = quiet(p.cmd(&["watch", "t"])).spawn().unwrap();
+    let first = file_becomes(&p.root().join("log.txt"), "one\n");
+    p.write("in.txt", "two\n");
+    let second = file_becomes(&p.root().join("log.txt"), "one\ntwo\n");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(first && second, "log: {:?}", fs::read_to_string(p.root().join("log.txt")));
+}
+
+#[test]
+fn watch_waits_out_a_broken_root_config() {
+    let p = Project::new(&[("giant.toml", "[workspace\n"), ("sub/giant.toml", "[task]\nt = 'echo ok > ../log.txt'\n")]);
+    let mut child = quiet(p.cmd(&["watch", "t"])).current_dir(p.root().join("sub")).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    p.write("giant.toml", "[workspace]\n");
+    let ran = file_becomes(&p.root().join("log.txt"), "ok\n");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(ran);
 }
 
 #[test]
