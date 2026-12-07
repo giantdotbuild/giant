@@ -109,6 +109,10 @@ impl Workspace {
         self.hasher.get_or_init(|| Arc::new(Hasher::load(&self.root, &self.state_dir()))).clone()
     }
 
+    pub fn rules(&self) -> Rules {
+        Rules::new(self.root.clone(), self.state_dir(), self.store(), self.hasher())
+    }
+
     pub fn shell(&self) -> Vec<String> {
         self.settings.shell.clone().unwrap_or_else(|| vec!["sh".into(), "-eu".into(), "-c".into()])
     }
@@ -208,8 +212,7 @@ impl Workspace {
         if let Some(t) = self.expanded.borrow().get(label) {
             return Ok(t.clone());
         }
-        let rules = Rules::new(self.root.clone(), self.state_dir(), self.store(), self.hasher());
-        let made = rules.expand(&Label::new(label.pkg.clone(), base), t)?;
+        let made = self.rules().expand(&Label::new(label.pkg.clone(), base), t)?;
         let mut expanded = self.expanded.borrow_mut();
         for (name, t) in made {
             expanded.insert(Label::new(label.pkg.clone(), name), Rc::new(t));

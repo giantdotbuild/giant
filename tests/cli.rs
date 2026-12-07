@@ -333,10 +333,78 @@ fn dry_run_prints_plan() {
 
 #[test]
 fn init_creates_config() {
-    let p = Project::new(&[("Cargo.toml", "[package]\nname='x'\n")]);
+    let p = Project::new(&[("package.json", "{}")]);
     p.run(&["init"]).ok();
-    assert!(p.read("giant.toml").contains("cargo test"));
-    assert_eq!(p.run(&["init"]).code, 2);
+    assert!(p.read("giant.toml").contains("npm test"));
+    p.run(&["init"]).ok();
+}
+
+#[test]
+fn init_adds_discovered_tasks_and_keeps_existing() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("web/package.json", r#"{"scripts": {"dev": "vite", "build:prod": "vite build"}}"#),
+        ("web/giant.toml", "# keep me\n[task]\ndev = \"echo mine\"\n"),
+    ]);
+    let out = p.run(&["init", "--check"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stdout.contains("missing //web:build-prod"), "{}", out.all());
+    assert!(!p.read("web/giant.toml").contains("build-prod"));
+
+    assert!(p.run(&["init"]).ok().stdout.contains("added //web:build-prod"));
+    assert_eq!(
+        p.read("web/giant.toml"),
+        "# keep me\n[task]\ndev = \"echo mine\"\nbuild-prod = \"npm run build:prod\"\n"
+    );
+    p.run(&["init", "--check"]).ok();
+}
+
+#[test]
+fn init_discovers_go_binaries() {
+    let p = Project::new(&[
+        ("go.mod", "module example.com/m\n"),
+        (
+            "fake/go",
+            "#!/bin/sh\necho \"{\\\"Dir\\\": \\\"$PWD/cmd/api\\\", \\\"ImportPath\\\": \\\"example.com/m/cmd/api\\\", \\\"Name\\\": \\\"main\\\"}\"\necho \"{\\\"Dir\\\": \\\"$PWD\\\", \\\"ImportPath\\\": \\\"example.com/m\\\", \\\"Name\\\": \\\"m\\\"}\"\n",
+        ),
+        ("cmd/api/main.go", "package main\n"),
+    ]);
+    let go = p.root().join("fake/go");
+    fs::set_permissions(&go, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", p.root().join("fake").display(), std::env::var("PATH").unwrap());
+    let out = Run::from(p.cmd(&["init", "go"]).env("PATH", path).output().unwrap()).ok();
+    assert!(out.stdout.contains("added //cmd/api:api"), "{}", out.all());
+    assert_eq!(p.read("cmd/api/giant.toml"), "[task.api]\nrule = \"go_binary\"\n");
+}
+
+#[test]
+fn init_runs_custom_discoverers() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\ndiscover = [\"//tools/d.star:helm\", \"//tools/d.star:broken\"]\n"),
+        (
+            "tools/d.star",
+            "def helm(ctx):\n    return {c.removesuffix('/Chart.yaml'): {'deploy': 'helm upgrade --install x .'} for c in ctx.glob(['**/Chart.yaml'])}\n\ndef broken(ctx):\n    fail('boom')\n",
+        ),
+        ("charts/api/Chart.yaml", "name: api\n"),
+    ]);
+    let out = p.run(&["init"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(out.stderr.contains("boom"), "{}", out.all());
+    assert!(p.read("charts/api/giant.toml").contains("deploy = \"helm upgrade --install x .\""));
+
+    p.run(&["init", "helm"]).ok();
+    // A bad entry fails before any file is written.
+    p.write(
+        "tools/d.star",
+        "def helm(ctx):\n    return {'charts/a': {'x': 'echo'}, 'charts/b': {'bad name': 'echo'}}\n",
+    );
+    p.write("charts/a/Chart.yaml", "");
+    p.write("charts/b/Chart.yaml", "");
+    assert_ne!(p.run(&["init", "helm"]).code, 0);
+    assert!(!p.root().join("charts/a/giant.toml").exists());
+    let out = p.run(&["init", "nope"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("there are: cargo, go, node, helm, broken"), "{}", out.all());
 }
 
 #[test]

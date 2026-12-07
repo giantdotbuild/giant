@@ -30,6 +30,9 @@ pub struct WorkspaceConfig {
     pub cache: CacheConfig,
     #[serde(default)]
     pub events: EventsConfig,
+    /// Extra discoverers for `giant init`, as `path.star:function`.
+    #[serde(default)]
+    pub discover: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

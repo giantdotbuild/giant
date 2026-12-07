@@ -104,3 +104,77 @@ def go_binary(ctx):
         inputs = inputs,
         outputs = [out],
     )
+
+# Discoverers, run by `giant init`. Each gets a `ctx` for the workspace root
+# and returns the tasks it found: {package path: {task name: entry}}, where an
+# entry is a command string or a table, as in giant.toml.
+
+def _parent(path):
+    return path.rsplit("/", 1)[0] if "/" in path else ""
+
+def _add(found, pkg, name, entry):
+    found.setdefault(pkg, {})[name] = entry
+
+def discover_cargo(ctx):
+    """A cargo_binary task per binary and a cargo_test task per crate."""
+    found = {}
+    seen = {}
+    for manifest in ctx.glob(["**/Cargo.toml"]):
+        if manifest in seen:
+            continue
+        meta = ctx.run_json(
+            ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest],
+            inputs = ["**/Cargo.toml"],
+        )
+        for p in meta["packages"]:
+            path = relpath(p["manifest_path"])
+            seen[path] = True
+            pkg, crate = _parent(path), p["name"]
+            for t in p["targets"]:
+                if "bin" not in t["kind"]:
+                    continue
+                entry = {"rule": "cargo_binary"}
+                if t["name"] != crate:
+                    entry.update(crate = crate, bin = t["name"])
+                _add(found, pkg, t["name"], entry)
+            _add(found, pkg, "test", {"rule": "cargo_test", "crate": crate})
+    return found
+
+def _go_name(path):
+    """The last element of an import path, skipping a major version (`/v2`)."""
+    parts = path.split("/")
+    last = parts[-1]
+    if len(parts) > 1 and last.startswith("v") and last[1:].isdigit():
+        return parts[-2]
+    return last
+
+def discover_go(ctx):
+    """A go_binary task per main package and a test task per module."""
+    found = {}
+    for mod in ctx.glob(["**/go.mod"]):
+        dir = _parent(mod)
+        listed = ctx.run_json(
+            ["go", "list", "-C", dir or ".", "-json", "./..."],
+            inputs = ["**/*.go", "**/go.mod"],
+        )
+        for p in listed:
+            if p.get("Name") == "main":
+                _add(found, relpath(p["Dir"]), _go_name(p["ImportPath"]), {"rule": "go_binary"})
+        _add(found, dir, "test", {"description": "Run the Go tests", "run": [["go", "test", "./..."]]})
+    return found
+
+def discover_node(ctx):
+    """A task per package.json script, run with the package manager in use."""
+    runner = "npm run"
+    for lock, tool in [("pnpm-lock.yaml", "pnpm run"), ("yarn.lock", "yarn"), ("bun.lock", "bun run"), ("bun.lockb", "bun run")]:
+        if ctx.exists(lock):
+            runner = tool
+            break
+    found = {}
+    for path in ctx.glob(["**/package.json"], exclude = ["**/node_modules/**"]):
+        scripts = json.decode(ctx.read(path)).get("scripts") or {}
+        for script in scripts:
+            name = script.replace(":", "-")
+            if not (" " in name or "/" in name or "#" in name):
+                _add(found, _parent(path), name, runner + " " + script)
+    return found

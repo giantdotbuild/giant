@@ -13,7 +13,7 @@ giant affected --since <rev> [names] [--run]
 giant cache stats|dir|clean
 giant cache gc [--max-size 10G] [--max-age 30d]
 giant cache serve [--addr 127.0.0.1:7878] [--dir DIR] [--token T]
-giant init                     write a starter giant.toml
+giant init [names] [--check]   create giant.toml and add the tasks discoverers find
 giant completions <shell>      print a completion script (bash, zsh, fish, nu)
 ```
 
@@ -28,6 +28,32 @@ giant completions zsh > ~/.zfunc/_giant        # with fpath+=(~/.zfunc) before c
 giant completions fish > ~/.config/fish/completions/giant.fish
 giant completions nu | save -f ~/.config/nushell/giant.nu   # then `use giant.nu *` in config.nu
 ```
+
+## init
+
+`giant init` writes a starter `giant.toml` if there is none: tasks guessed from `Cargo.toml`,
+`go.mod` or `package.json`, or one task per recipe of an existing justfile or Makefile.
+
+Then it runs the discoverers and adds the tasks they find, creating a `giant.toml` in each
+package that needs one:
+
+| Discoverer | Adds |
+|---|---|
+| `cargo` | a `cargo_binary` task per binary and a `cargo_test` task per crate, in the crate's directory |
+| `go` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
+| `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file |
+
+Add your own in `[workspace] discover`; see [rules](rules.md#discoverers).
+
+```bash
+giant init            # run them all
+giant init go         # just one
+giant init --check    # in CI: list missing tasks, exit 1 if there are any
+```
+
+Rerunning is safe: init only adds tasks that aren't there yet, and keeps your edits and
+comments. It never removes tasks, so when a binary goes away, delete its task yourself. A
+discoverer that fails (say `go` isn't installed) prints a warning and the others still run.
 
 ## Global flags
 

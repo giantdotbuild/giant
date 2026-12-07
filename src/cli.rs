@@ -112,8 +112,14 @@ enum Cmd {
     /// Completion candidates, one `name\tdescription` per line
     #[command(name = "__complete", hide = true)]
     Complete,
-    /// Create a giant.toml, with tasks guessed from the project
-    Init,
+    /// Create a giant.toml and add the tasks discoverers find, e.g. `giant init go`
+    Init {
+        /// Run only these discoverers
+        names: Vec<String>,
+        /// Report missing tasks instead of adding them; exit 1 if any
+        #[arg(long)]
+        check: bool,
+    },
     #[command(external_subcommand)]
     External(Vec<String>),
 }
@@ -221,7 +227,7 @@ pub fn main() -> Result<i32> {
     };
     crate::signals::install();
     match &cli.cmd {
-        Some(Cmd::Init) => return crate::init::run(&cwd),
+        Some(Cmd::Init { names, check }) => return crate::init::run(&cwd, names, *check),
         Some(Cmd::Completions { shell }) => {
             print!("{}", crate::complete::script(shell)?);
             return Ok(0);
@@ -273,7 +279,9 @@ pub fn main() -> Result<i32> {
             }
         }
         Some(Cmd::Cache { cmd }) => cache_cmd(&ws, cmd),
-        Some(Cmd::Init | Cmd::Watch { .. } | Cmd::Completions { .. } | Cmd::Complete) => unreachable!("handled above"),
+        Some(Cmd::Init { .. } | Cmd::Watch { .. } | Cmd::Completions { .. } | Cmd::Complete) => {
+            unreachable!("handled above")
+        }
     }
 }
 

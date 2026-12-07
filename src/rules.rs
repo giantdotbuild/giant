@@ -79,6 +79,13 @@ pub struct RuleTask {
     pub dir: Option<String>,
 }
 
+/// Discoverers that `giant init` runs when none are named.
+pub const BUILTIN_DISCOVERERS: [&str; 3] = ["cargo", "go", "node"];
+
+/// What a discoverer returns: package path, then task name, then the task
+/// as it goes in giant.toml (a command string or a table).
+pub type Discovered = BTreeMap<String, BTreeMap<String, serde_json::Value>>;
+
 #[derive(Serialize, Deserialize)]
 struct Memo {
     key: String,
@@ -349,9 +356,11 @@ impl Rules {
         let result = match memo.filter(|m| m.key == key && self.still_valid(&m.reads)) {
             Some(m) => m.result,
             None => {
-                let (result, reads) = self
-                    .evaluate(&sources, &func, label, attrs)
+                let (value, reads) = self
+                    .call(&sources, &func, &label.name, &label.pkg, attrs)
                     .with_context(|| format!("evaluating rule `{rule}` for {label}"))?;
+                let value = if value.is_array() { value } else { serde_json::Value::Array(vec![value]) };
+                let result = serde_json::from_value(value).with_context(|| format!("rule `{rule}` result"))?;
                 let memo = Memo { key, reads, result };
                 files::write_atomic(&memo_path, &serde_json::to_vec_pretty(&memo)?)?;
                 memo.result
@@ -378,17 +387,36 @@ impl Rules {
         })
     }
 
-    fn evaluate(
+    /// Run a discoverer: a built-in name (see [`BUILTIN_DISCOVERERS`]) or
+    /// `path.star:function`, relative to the workspace root. It returns the
+    /// tasks it found, by package: `{"cmd/api": {"api": {...}}}`.
+    pub fn discover(&self, reference: &str) -> Result<Discovered> {
+        let (module_id, func) = match reference.split_once(':') {
+            None => (PRELUDE_NAME.to_string(), format!("discover_{reference}")),
+            Some(_) => self.locate(reference, "")?,
+        };
+        let mut sources = Sources::default();
+        self.collect_sources(&module_id, &mut sources, &mut Vec::new())?;
+        let (value, _) = self
+            .call(&sources, &func, reference, "", serde_json::json!({}))
+            .with_context(|| format!("running discoverer `{reference}`"))?;
+        serde_json::from_value(value)
+            .with_context(|| format!("discoverer `{reference}` must return {{package: {{task: entry}}}}"))
+    }
+
+    /// Call `func` in the last of `sources` with a fresh `ctx`.
+    fn call(
         &self,
         sources: &Sources,
         func: &str,
-        label: &Label,
+        name: &str,
+        pkg: &str,
         attrs: serde_json::Value,
-    ) -> Result<(Vec<RuleTask>, Vec<Read>)> {
+    ) -> Result<(serde_json::Value, Vec<Read>)> {
         let globals = globals();
         let rec = Recorder {
             root: self.root.clone(),
-            pkg: label.pkg.clone(),
+            pkg: pkg.to_string(),
             store: self.store.clone(),
             hasher: self.hasher.clone(),
             reads: RefCell::new(Vec::new()),
@@ -409,7 +437,7 @@ impl Rules {
             &rec,
             Some(&mut |module, eval| {
                 out = Some((|| {
-                    let rule = module.get(func).with_context(|| format!("no rule `{func}` in {id}"))?;
+                    let rule = module.get(func).with_context(|| format!("no function `{func}` in {id}"))?;
                     eval.eval_module(
                         AstModule::parse("<ctx>", MAKE_CTX.into(), &Dialect::Extended).map_err(star_err)?,
                         &globals,
@@ -418,24 +446,14 @@ impl Rules {
                     let make = module.get("giant_make_ctx").context("ctx helper")?;
                     let heap = module.heap();
                     let ctx = eval
-                        .eval_function(
-                            make,
-                            &[
-                                heap.alloc(label.name.as_str()),
-                                heap.alloc(label.pkg.as_str()),
-                                heap.alloc(attrs.clone()),
-                            ],
-                            &[],
-                        )
+                        .eval_function(make, &[heap.alloc(name), heap.alloc(pkg), heap.alloc(attrs.clone())], &[])
                         .map_err(star_err)?;
                     eval.eval_function(rule, &[ctx], &[]).map_err(star_err)?.to_json_value()
                 })());
             }),
         )?;
         let value = out.context("rule did not run")??;
-        let value = if value.is_array() { value } else { serde_json::Value::Array(vec![value]) };
-        let tasks = serde_json::from_value(value).context("rule result")?;
-        Ok((tasks, rec.reads.into_inner()))
+        Ok((value, rec.reads.into_inner()))
     }
 }
 
@@ -640,7 +658,7 @@ def copy(ctx):
         let err = f.rules.expand(&Label::new("", "t"), &task("//r.star:bad", &[])).unwrap_err();
         assert!(format!("{err:#}").contains("nope"), "{err:#}");
         let err = f.rules.expand(&Label::new("", "t"), &task("//r.star:missing", &[])).unwrap_err();
-        assert!(format!("{err:#}").contains("no rule `missing`"), "{err:#}");
+        assert!(format!("{err:#}").contains("no function `missing`"), "{err:#}");
     }
 
     #[test]

@@ -1,12 +1,17 @@
-//! `giant init`: write a starter giant.toml with tasks guessed from the project.
+//! `giant init`: write a starter giant.toml, then add the tasks that
+//! discoverers find across the workspace.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result};
+use toml_edit::DocumentMut;
 
-use crate::config::FILE_NAME;
-use crate::workspace::is_vcs_root;
+use crate::config::{Config, FILE_NAME};
+use crate::label;
+use crate::rules::{BUILTIN_DISCOVERERS, Discovered};
+use crate::workspace::{Workspace, is_vcs_root};
 
 struct Guess {
     name: &'static str,
@@ -166,14 +171,114 @@ pub fn render(dir: &Path) -> String {
     s
 }
 
-pub fn run(dir: &Path) -> Result<i32> {
+/// Create a giant.toml if there is none, then run the discoverers (all of
+/// them, or those in `only`) and add the tasks they find that aren't there
+/// yet. With `check`, report missing tasks instead of adding them.
+pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
     let path = dir.join(FILE_NAME);
-    if path.exists() {
-        bail!("{} already exists", path.display());
+    if !path.exists() {
+        if check {
+            println!("no {}", path.display());
+            return Ok(1);
+        }
+        std::fs::write(&path, render(dir))?;
+        println!("created {}", path.display());
     }
-    std::fs::write(&path, render(dir))?;
-    println!("created {}\nrun `giant` to see your tasks", path.display());
-    Ok(0)
+    let ws = Workspace::discover(dir)?;
+    let rules = ws.rules();
+    let mut found = Discovered::new();
+    let mut failed = false;
+    for reference in discoverers(&ws.settings.discover, only)? {
+        let tasks = rules.discover(&reference).unwrap_or_else(|e| {
+            eprintln!("warning: {e:#}");
+            failed = true;
+            Discovered::new()
+        });
+        for (pkg, tasks) in tasks {
+            let into = found.entry(pkg).or_default();
+            for (name, entry) in tasks {
+                into.entry(name).or_insert(entry);
+            }
+        }
+    }
+    // Work out every file first, so a bad one leaves nothing half-written.
+    let mut writes = Vec::new();
+    for (pkg, tasks) in found {
+        let pkg = label::normalize(&pkg)?;
+        let file = ws.root.join(&pkg).join(FILE_NAME);
+        let context = || format!("adding tasks to {}", file.display());
+        let text = match std::fs::read_to_string(&file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            other => other.with_context(context)?,
+        };
+        let (doc, added) = add_tasks(&text, tasks).with_context(context)?;
+        if added.is_empty() {
+            continue;
+        }
+        Config::parse(&doc).with_context(context)?;
+        for name in &added {
+            println!("{} //{pkg}:{name}", if check { "missing" } else { "added" });
+        }
+        writes.push((file, doc));
+    }
+    let missing = !writes.is_empty();
+    if !check {
+        for (file, doc) in writes {
+            std::fs::write(&file, doc)?;
+        }
+        println!("run `giant` to see your tasks");
+    } else if missing {
+        println!("run `giant init` to add them");
+    }
+    Ok(i32::from(failed || (check && missing)))
+}
+
+/// The discoverers to run: the built-in ones and those from the workspace
+/// config, or just the ones named (by their function name).
+fn discoverers(configured: &[String], only: &[String]) -> Result<Vec<String>> {
+    let all: Vec<String> =
+        BUILTIN_DISCOVERERS.iter().map(|s| s.to_string()).chain(configured.iter().cloned()).collect();
+    if only.is_empty() {
+        return Ok(all);
+    }
+    let short = |r: &String| r.rsplit(':').next().unwrap_or(r).to_string();
+    only.iter()
+        .map(|name| {
+            all.iter().find(|r| short(r) == *name).cloned().with_context(|| {
+                let names: Vec<_> = all.iter().map(short).collect();
+                format!("no discoverer `{name}`; there are: {}", names.join(", "))
+            })
+        })
+        .collect()
+}
+
+/// Add the tasks not already in a giant.toml, keeping its comments and
+/// layout. Returns the new text and the names added.
+fn add_tasks(text: &str, tasks: BTreeMap<String, serde_json::Value>) -> Result<(String, Vec<String>)> {
+    let mut doc: DocumentMut = text.parse()?;
+    let table = doc.entry("task").or_insert_with(|| {
+        let mut t = toml_edit::Table::new();
+        t.set_implicit(true);
+        toml_edit::Item::Table(t)
+    });
+    let table = table.as_table_mut().context("`task` must be a table")?;
+    let mut added = Vec::new();
+    for (name, entry) in tasks {
+        if table.contains_key(&name) {
+            continue;
+        }
+        let item = match entry {
+            serde_json::Value::String(run) => toml_edit::value(run),
+            other => {
+                let mut t = toml_edit::ser::to_document(&other)?.as_table().clone();
+                t.sort_values_by(|a, _, b, _| (a.get() != "rule").cmp(&(b.get() != "rule")));
+                toml_edit::Item::Table(t)
+            }
+        };
+        table.insert(&name, item);
+        added.push(name);
+    }
+    Ok((doc.to_string(), added))
 }
 
 #[cfg(test)]

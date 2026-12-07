@@ -110,3 +110,28 @@ command input changed, the stored result is used without running Starlark. Editi
 `ctx.run` and `ctx.run_json` are cached on the command and the content of their `inputs`, in the
 same cache as tasks. Declare what the command reads in `inputs`; that's what keeps
 `cargo metadata` from running on every invocation.
+
+## Discoverers
+
+A discoverer finds tasks for `giant init`. It's a Starlark function that gets a `ctx` for the
+workspace root and returns `{package: {task: entry}}`, where an entry is a command string or
+a table, as it would go in `giant.toml`:
+
+```python
+# tools/discover.star
+def helm(ctx):
+    found = {}
+    for chart in ctx.glob(["**/Chart.yaml"]):
+        pkg = chart.removesuffix("/Chart.yaml")
+        found[pkg] = {"deploy": "helm upgrade --install {} .".format(pkg.split("/")[-1])}
+    return found
+```
+
+```toml
+[workspace]
+discover = ["//tools/discover.star:helm"]
+```
+
+`giant init` runs it after the built-in ones, and `giant init helm` runs it alone. Discoverers
+can use everything a rule can; `ctx.run` results are cached the same way, so `cargo metadata`
+and `go list` only run again when their inputs change.
