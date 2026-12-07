@@ -456,10 +456,8 @@ fn complete(cwd: &Path) {
     let mut seen = std::collections::HashSet::new();
     if let Ok(ws) = Workspace::discover(cwd) {
         let ctx = ws.context_package(cwd).unwrap_or_default();
-        let pkgs = [ws.package(&ctx).ok().flatten(), (!ctx.is_empty()).then(|| ws.root_package())];
-        for pkg in pkgs.into_iter().flatten() {
-            let fresh =
-                pkg.tasks.iter().filter(|(n, t)| !t.hidden && !n.starts_with('_') && seen.insert(n.to_string()));
+        for pkg in ws.lookup_packages(&ctx).unwrap_or_default() {
+            let fresh = pkg.listed().filter(|(n, _)| seen.insert(n.to_string()));
             for (name, t) in fresh {
                 println!("{name}\t{}", first_line(t.description.as_deref().unwrap_or("task")));
             }
@@ -506,19 +504,11 @@ fn watch(cli: &Cli, cwd: &Path, words: &[String]) -> Result<i32> {
 
 fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
     let style = Style::detect();
-    let pkgs = if all {
-        ws.all_packages()?
-    } else {
-        let mut v = vec![ws.package(ctx)?.context("context package")?];
-        if !ctx.is_empty() {
-            v.push(ws.root_package());
-        }
-        v
-    };
+    let pkgs = if all { ws.all_packages()? } else { ws.lookup_packages(ctx)? };
     let rules = ws.rules();
     let mut first = true;
     for pkg in pkgs {
-        let tasks: Vec<_> = pkg.tasks.iter().filter(|(n, t)| !t.hidden && !n.starts_with('_')).collect();
+        let tasks: Vec<_> = pkg.listed().collect();
         if tasks.is_empty() {
             continue;
         }
@@ -568,10 +558,7 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
         );
     }
     let names = builtins();
-    let shadowed = [ws.package(ctx)?, Some(ws.root_package())]
-        .into_iter()
-        .flatten()
-        .find_map(|p| p.tasks.keys().find(|t| names.contains(t)).cloned());
+    let shadowed = ws.lookup_packages(ctx)?.iter().find_map(|p| p.tasks.keys().find(|t| names.contains(t)).cloned());
     if let Some(t) = shadowed {
         let note = format!("note: `giant {t}` runs your task; `giant --builtin {t}` runs the built-in command");
         println!("\n{}", style.dim(&note));
@@ -590,8 +577,7 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
             .iter()
             .filter(|p| p.rel != ctx && !p.rel.is_empty())
             .map(|p| {
-                let names: Vec<&str> =
-                    p.tasks.iter().filter(|(n, t)| !t.hidden && !n.starts_with('_')).map(|(n, _)| n.as_str()).collect();
+                let names: Vec<&str> = p.listed().map(|(n, _)| n.as_str()).collect();
                 (format!("//{}", p.rel), names.join(" "))
             })
             .filter(|(_, names)| !names.is_empty())

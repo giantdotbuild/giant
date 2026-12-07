@@ -295,7 +295,7 @@ fn primitives(builder: &mut GlobalsBuilder) {
     fn which(name: &str, eval: &mut Evaluator) -> anyhow::Result<bool> {
         let r = recorder(eval)?;
         r.record(Read::Env { name: "PATH".into(), hash: env_hash("PATH") });
-        Ok(std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file())))
+        Ok(files::on_path(name))
     }
 
     /// Run a command in the package directory and return its stdout. Cached
@@ -426,8 +426,7 @@ impl Rules {
     }
 
     fn memo_path(&self, label: &Label) -> PathBuf {
-        let name = files::hash_bytes(label.to_string().as_bytes());
-        self.state_dir.join("rules").join(format!("{}.json", &name[..32]))
+        files::label_file(&self.state_dir.join("rules"), label)
     }
 
     fn still_valid(&self, reads: &[Read]) -> bool {

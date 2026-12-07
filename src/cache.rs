@@ -189,8 +189,7 @@ impl Store {
         let local: Option<ActionResult> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
         // A local entry whose blobs went missing is a miss, not a failure.
         if let Some(r) = local.filter(|r| r.is_safe() && r.blobs().all(|h| self.blob_path(h).exists())) {
-            // The mtime records the last use, for `gc`.
-            let _ = fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
+            files::touch(&path);
             return Some(r);
         }
         let remote = self.remote.as_ref()?;

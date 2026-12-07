@@ -16,8 +16,8 @@ def _cargo_metadata(ctx):
         env = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_HOME"],
     )
 
-def _dirname(path):
-    return path.rsplit("/", 1)[0]
+def _parent(path):
+    return path.rsplit("/", 1)[0] if "/" in path else ""
 
 def _under(dir):
     return dir + "/**" if dir else "**"
@@ -41,7 +41,7 @@ def _cargo_closure(meta, crate):
             seen[id] = True
             next.extend([d["pkg"] for d in nodes[id]["deps"]])
         todo = next
-    return [_dirname(by_id[id]["manifest_path"]) for id in sorted(seen.keys())]
+    return [_parent(by_id[id]["manifest_path"]) for id in sorted(seen.keys())]
 
 def _cargo_inputs(meta, crate):
     inputs = [_under(relpath(d)) for d in _cargo_closure(meta, crate)]
@@ -121,7 +121,7 @@ def go_binary(ctx):
         gomod = module.get("GoMod")
         if gomod and relpath(gomod) not in inputs:
             inputs.append(relpath(gomod))
-            gosum = _dirname(gomod) + "/go.sum"
+            gosum = _parent(gomod) + "/go.sum"
             if ctx.exists(gosum):
                 inputs.append(relpath(gosum))
     return task(
@@ -134,9 +134,6 @@ def go_binary(ctx):
 # Discoverers, run by `giant init`. Each gets a `ctx` for the workspace root
 # and returns the tasks it found: {package path: {task name: entry}}, where an
 # entry is a command string or a table, as in giant.toml.
-
-def _parent(path):
-    return path.rsplit("/", 1)[0] if "/" in path else ""
 
 def _add(found, pkg, name, entry):
     found.setdefault(pkg, {})[name] = entry

@@ -27,7 +27,7 @@ impl Drop for Server {
 pub fn start(ws: &Workspace) -> Option<Server> {
     let store = ws.store();
     let (remote, upload) = store.remote().filter(|_| ws.compilers_on())?;
-    if std::env::var_os("RUSTC_WRAPPER").is_some() || !on_path("sccache") {
+    if std::env::var_os("RUSTC_WRAPPER").is_some() || !crate::files::on_path("sccache") {
         return None;
     }
     let port = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).ok()?.port().to_string();
@@ -102,10 +102,6 @@ fn backend(remote: &str, upload: bool) -> (&'static str, Vec<(&'static str, Stri
         env.push(("SCCACHE_S3_RW_MODE", "READ_ONLY".into()));
     }
     ("s3", env)
-}
-
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
 }
 
 fn warn(msg: &str) -> Option<Server> {

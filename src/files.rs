@@ -117,6 +117,22 @@ impl Hasher {
     }
 }
 
+/// Whether a program is on `PATH`.
+pub fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+/// A per-label state file in `dir`.
+pub fn label_file(dir: &Path, label: &crate::label::Label) -> PathBuf {
+    let name = hash_bytes(label.to_string().as_bytes());
+    dir.join(format!("{}.json", &name[..32]))
+}
+
+/// Set the mtime to now, which records the last use for `gc`.
+pub fn touch(path: &Path) {
+    let _ = fs::File::options().write(true).open(path).and_then(|f| f.set_modified(std::time::SystemTime::now()));
+}
+
 /// The hash a symlink counts with: its target, set apart from file contents.
 pub fn link_hash(target: &Path) -> String {
     hash_bytes(&[b"symlink\0".as_slice(), target.as_os_str().as_encoded_bytes()].concat())

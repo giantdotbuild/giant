@@ -316,12 +316,12 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
     ctx.bus.emit(Event::CacheMiss { task: task.clone(), key: key.clone(), reasons });
 
     let start = Instant::now();
-    let log = Arc::new(Mutex::new(Vec::new()));
+    let log = Mutex::new(Vec::new());
     run_steps(ctx, job, io, Some(&log))?;
     let duration_ms = start.elapsed().as_millis() as u64;
 
     let outputs = collect_outputs(&ctx.store, &job.root, &spec.outputs)?;
-    let log_bytes = std::mem::take(&mut *log.lock().unwrap());
+    let log_bytes = log.into_inner().unwrap();
     let log_hash = if log_bytes.is_empty() { None } else { Some(ctx.store.put_bytes(&log_bytes)?) };
     let result = ActionResult { outputs, log: log_hash.clone(), duration_ms };
     ctx.store.put_action(&key, &result)?;
@@ -422,7 +422,7 @@ fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Ve
         .collect()
 }
 
-fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Arc<Mutex<Vec<u8>>>>) -> Result<()> {
+fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Mutex<Vec<u8>>>) -> Result<()> {
     let task = job.label.to_string();
     let cwd = job.root.join(&job.cwd);
     for step in &job.steps {
@@ -473,7 +473,7 @@ fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Arc<Mutex<Vec<u8>>>>) ->
     Ok(())
 }
 
-fn pump(r: impl Read, stderr: bool, task: &str, bus: &Bus, log: Option<&Arc<Mutex<Vec<u8>>>>) {
+fn pump(r: impl Read, stderr: bool, task: &str, bus: &Bus, log: Option<&Mutex<Vec<u8>>>) {
     let mut reader = BufReader::new(r);
     let mut buf = Vec::new();
     while reader.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {

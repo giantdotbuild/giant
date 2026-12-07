@@ -195,8 +195,6 @@ impl Job {
     }
 }
 
-/// The ingredients of an action key, kept so a miss can be explained.
-/// Environment values are stored hashed so secrets don't end up on disk.
 /// Split a task's `inputs` into workspace-relative include and `!exclude`
 /// patterns, and the `$VARIABLES` it reads.
 pub fn split_inputs(inputs: &[String], pkg: &str) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
@@ -213,6 +211,8 @@ pub fn split_inputs(inputs: &[String], pkg: &str) -> Result<(Vec<String>, Vec<St
     Ok((inc, exc, vars))
 }
 
+/// The ingredients of an action key, kept so a miss can be explained.
+/// Environment values are stored hashed so secrets don't end up on disk.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct KeyParts {
     pub command: Vec<Step>,
@@ -309,8 +309,7 @@ pub struct LastRun {
 }
 
 fn state_path(state_dir: &Path, label: &Label) -> PathBuf {
-    let name = files::hash_bytes(label.to_string().as_bytes());
-    state_dir.join("runs").join(format!("{}.json", &name[..32]))
+    files::label_file(&state_dir.join("runs"), label)
 }
 
 impl LastRun {
