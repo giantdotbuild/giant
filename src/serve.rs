@@ -8,13 +8,17 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 
 use crate::files;
 
 const MAX_BODY: u64 = 4 << 30;
+const MAX_LINE: u64 = 16 << 10;
+const MAX_LINES: usize = 100;
+/// A client that sends nothing for this long is dropped.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Bearer tokens. Without `write`, anyone may read and write.
 pub struct Tokens {
@@ -55,25 +59,34 @@ fn valid_path(p: &str) -> bool {
     }
 }
 
-struct Request {
+struct Request<R> {
     method: String,
     path: String,
     auth: Option<String>,
-    body: Vec<u8>,
+    /// The rest of the stream, limited to Content-Length.
+    body: std::io::Take<R>,
 }
 
-fn read_request(stream: &TcpStream) -> Result<Request> {
-    let mut r = BufReader::new(stream);
-    let mut line = String::new();
-    r.read_line(&mut line)?;
-    let mut parts = line.split_whitespace();
+/// Reads the request line and headers; the body is left for after the checks.
+fn read_head<R: BufRead>(mut r: R) -> Result<Request<R>> {
+    let mut lines = 0;
+    let mut line = |r: &mut R| -> Result<String> {
+        lines += 1;
+        anyhow::ensure!(lines <= MAX_LINES, "too many header lines");
+        let mut l = String::new();
+        r.by_ref().take(MAX_LINE).read_line(&mut l)?;
+        anyhow::ensure!(l.ends_with('\n') || l.is_empty(), "header line too long");
+        Ok(l)
+    };
+    let first = line(&mut r)?;
+    let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
     let path = parts.next().unwrap_or_default().trim_start_matches('/').to_string();
     let mut len = 0u64;
     let mut auth = None;
     loop {
-        let mut h = String::new();
-        if r.read_line(&mut h)? == 0 || h.trim().is_empty() {
+        let h = line(&mut r)?;
+        if h.trim().is_empty() {
             break;
         }
         if let Some((k, v)) = h.split_once(':') {
@@ -85,9 +98,7 @@ fn read_request(stream: &TcpStream) -> Result<Request> {
         }
     }
     anyhow::ensure!(len <= MAX_BODY, "body too large");
-    let mut body = Vec::with_capacity(len as usize);
-    r.take(len).read_to_end(&mut body)?;
-    Ok(Request { method, path, auth, body })
+    Ok(Request { method, path, auth, body: r.take(len) })
 }
 
 fn respond(mut stream: &TcpStream, status: &str, body: &[u8]) -> Result<()> {
@@ -97,7 +108,8 @@ fn respond(mut stream: &TcpStream, status: &str, body: &[u8]) -> Result<()> {
 }
 
 fn handle(stream: TcpStream, dir: &Path, tokens: &Tokens) -> Result<()> {
-    let req = read_request(&stream)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    let mut req = read_head(BufReader::new(&stream))?;
     let sent = |t: &Option<String>| t.as_ref().is_some_and(|t| req.auth.as_deref() == Some(&format!("Bearer {t}")));
     let can_write = tokens.write.is_none() || sent(&tokens.write);
     let can_read = can_write || sent(&tokens.read);
@@ -121,15 +133,49 @@ fn handle(stream: TcpStream, dir: &Path, tokens: &Tokens) -> Result<()> {
             Err(_) => respond(&stream, "404 Not Found", b""),
         },
         "PUT" => {
-            if let Some(name) = req.path.strip_prefix("cas/").and_then(|p| p.split('/').nth(1))
-                && files::hash_bytes(&req.body) != name
-            {
-                return respond(&stream, "400 Bad Request", b"hash mismatch");
+            let parent = file.parent().context("path has no parent")?;
+            std::fs::create_dir_all(parent)?;
+            let tmp = parent.join(format!(".tmp-{}-{}", std::process::id(), files::unique()));
+            let stored = store_body(&mut req.body, &tmp).and_then(|hash| {
+                let cas = req.path.strip_prefix("cas/").and_then(|p| p.split('/').nth(1));
+                let ok = cas.is_none_or(|name| hash == name);
+                if ok {
+                    std::fs::rename(&tmp, &file)?;
+                }
+                Ok(ok)
+            });
+            if !matches!(stored, Ok(true)) {
+                let _ = std::fs::remove_file(&tmp);
             }
-            files::write_atomic(&file, &req.body)?;
-            respond(&stream, "201 Created", b"")
+            match stored? {
+                true => respond(&stream, "201 Created", b""),
+                false => respond(&stream, "400 Bad Request", b"hash mismatch"),
+            }
         }
         _ => respond(&stream, "405 Method Not Allowed", b""),
+    }
+}
+
+/// Streams the body to `tmp` and returns its hash, without holding it in memory.
+fn store_body(body: &mut impl Read, tmp: &Path) -> Result<String> {
+    let mut out = std::io::BufWriter::new(std::fs::File::create(tmp)?);
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(body, &mut Tee(&mut out, &mut hasher))?;
+    out.flush()?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// Writes to both: the file and the hasher.
+struct Tee<'a, A, B>(&'a mut A, &'a mut B);
+
+impl<A: Write, B: Write> Write for Tee<'_, A, B> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write_all(buf)?;
+        self.1.write_all(buf)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
     }
 }
 
@@ -149,5 +195,40 @@ mod tests {
         assert!(valid_path("sccache/.sccache_check"));
         assert!(!valid_path("sccache/b/e/f/abc"));
         assert!(!valid_path("sccache/b/e/../bef"));
+    }
+
+    /// Sends `head` (and `body`) to `handle` over a real socket and returns the status line.
+    fn exchange(dir: &Path, tokens: Tokens, head: &str, body: &[u8]) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().unwrap();
+        c.write_all(head.as_bytes()).unwrap();
+        c.write_all(body).unwrap();
+        let _ = handle(s, dir, &tokens);
+        let mut out = String::new();
+        let _ = BufReader::new(c).read_line(&mut out);
+        out.trim().to_string()
+    }
+
+    #[test]
+    fn requests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let none = || Tokens { write: None, read: None };
+        // Refused before the (never sent) 4 GB body is read.
+        let locked = Tokens { write: Some("w".into()), read: None };
+        let head = "PUT /cas/ab/ab HTTP/1.1\r\nContent-Length: 4000000000\r\n\r\n";
+        assert_eq!(exchange(tmp.path(), locked, head, b""), "HTTP/1.1 401 Unauthorized");
+
+        let hash = files::hash_bytes(b"hi");
+        let put = |name: &str| format!("PUT /cas/{}/{name} HTTP/1.1\r\nContent-Length: 2\r\n\r\n", &name[..2]);
+        let bad = format!("{}0", &hash[..63]);
+        assert_eq!(exchange(tmp.path(), none(), &put(&bad), b"hi"), "HTTP/1.1 400 Bad Request");
+        assert_eq!(exchange(tmp.path(), none(), &put(&hash), b"hi"), "HTTP/1.1 201 Created");
+        let shard = tmp.path().join("cas").join(&hash[..2]);
+        let names: Vec<_> = std::fs::read_dir(&shard).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [std::ffi::OsString::from(&hash)], "no temporary files left");
+
+        let long = format!("GET /cas/ab/ab HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(20_000));
+        assert_eq!(exchange(tmp.path(), none(), &long, b""), "");
     }
 }
