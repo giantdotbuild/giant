@@ -180,3 +180,38 @@ def discover_node(ctx):
             if not (" " in name or "/" in name or "#" in name):
                 _add(found, _parent(path), name, runner + " " + script)
     return found
+
+def _copy_sources(dockerfile):
+    """Source paths of COPY and ADD lines, leaving out copies between stages."""
+    sources = []
+    for line in dockerfile.splitlines():
+        words = line.replace("[", " ").replace("]", " ").replace(",", " ").replace('"', " ").split()
+        if len(words) < 3 or words[0].upper() not in ("COPY", "ADD"):
+            continue
+        if [w for w in words if w.startswith("--from")]:
+            continue
+        sources.extend([w for w in words[1:-1] if not w.startswith("--")])
+    return sources
+
+def discover_docker(ctx):
+    """A `docker build` task per Dockerfile. A COPY of a file named like a
+    binary that the cargo or go discoverer finds makes the image depend on it."""
+    bins = {}
+    for found in [discover_cargo(ctx), discover_go(ctx)]:
+        for pkg, tasks in found.items():
+            for name, entry in tasks.items():
+                if entry.get("rule") in ("cargo_binary", "go_binary"):
+                    bins[name] = "//{}:{}".format(pkg, name)
+    found = {}
+    for path in ctx.glob(["**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile"], exclude = ["**/*.dockerignore"]):
+        pkg, file = _parent(path), path.rsplit("/", 1)[-1]
+        variant = file.removeprefix("Dockerfile").removeprefix(".").removesuffix(".Dockerfile")
+        base = pkg.rsplit("/", 1)[-1] or "app"
+        image = (base + "-" + variant if variant and variant != base else base).lower()
+        copied = [s.rsplit("/", 1)[-1] for s in _copy_sources(ctx.read(path))]
+        deps = sorted({bins[name]: None for name in copied if name in bins})
+        entry = {"description": "Build the {} image".format(image), "run": [["docker", "build", "-f", file, "-t", image, "."]]}
+        if deps:
+            entry["deps"] = deps
+        _add(found, pkg, "image-" + variant if variant else "image", entry)
+    return found

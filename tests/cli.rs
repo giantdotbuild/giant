@@ -374,9 +374,16 @@ fn init_discovers_go_binaries() {
     let go = p.root().join("fake/go");
     fs::set_permissions(&go, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", p.root().join("fake").display(), std::env::var("PATH").unwrap());
-    let out = Run::from(p.cmd(&["init", "go"]).env("PATH", path).output().unwrap()).ok();
+    let out = Run::from(p.cmd(&["init", "go"]).env("PATH", &path).output().unwrap()).ok();
     assert!(out.stdout.contains("added //cmd/api:api"), "{}", out.all());
     assert_eq!(p.read("cmd/api/giant.toml"), "[task.api]\nrule = \"go_binary\"\n");
+
+    // An image copying the binary depends on it; copies between stages don't count.
+    p.write("cmd/api/Dockerfile", "FROM scratch\nCOPY --from=build /x /x\nCOPY bin/api /api\n");
+    let out = Run::from(p.cmd(&["init", "docker"]).env("PATH", &path).output().unwrap()).ok();
+    assert!(out.stdout.contains("added //cmd/api:image"), "{}", out.all());
+    let toml = p.read("cmd/api/giant.toml");
+    assert!(toml.contains("deps = [\"//cmd/api:api\"]") && toml.contains("\"-t\", \"api\""), "{toml}");
 }
 
 #[test]
@@ -406,7 +413,7 @@ fn init_runs_custom_discoverers() {
     assert!(!p.root().join("charts/a/giant.toml").exists());
     let out = p.run(&["init", "nope"]);
     assert_eq!(out.code, 2);
-    assert!(out.stderr.contains("there are: cargo, go, node, helm, broken"), "{}", out.all());
+    assert!(out.stderr.contains("there are: cargo, go, node, docker, helm, broken"), "{}", out.all());
 }
 
 #[test]

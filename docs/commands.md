@@ -51,6 +51,12 @@ package that needs one:
 | `cargo` | a `cargo_binary` task per binary and a `cargo_test` task per crate, in the crate's directory |
 | `go` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
 | `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file |
+| `docker` | an `image` task per Dockerfile (`docker build`), depending on the binaries it `COPY`s |
+
+Image tasks aren't cached: an image lives in the Docker daemon, not in a file giant could
+restore, and Docker's layer cache already skips unchanged steps. What giant adds is ordering:
+`COPY target/release/api /usr/bin/` makes the image depend on the `api` binary task, so
+`giant image` builds the binary first.
 
 Add your own in `[workspace] discover`; see [rules](rules.md#discoverers).
 

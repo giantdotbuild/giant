@@ -312,7 +312,8 @@ fn add_tasks(text: &str, tasks: BTreeMap<String, serde_json::Value>) -> Result<(
             serde_json::Value::String(run) => toml_edit::value(run),
             other => {
                 let mut t = toml_edit::ser::to_document(&other)?.as_table().clone();
-                t.sort_values_by(|a, _, b, _| (a.get() != "rule").cmp(&(b.get() != "rule")));
+                let rank = |k: &toml_edit::Key| ["rule", "description"].iter().position(|f| *f == k.get()).unwrap_or(2);
+                t.sort_values_by(|a, _, b, _| rank(a).cmp(&rank(b)));
                 toml_edit::Item::Table(t)
             }
         };
