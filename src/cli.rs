@@ -581,8 +581,12 @@ fn list(ws: &Workspace, ctx: &str, all: bool) -> Result<i32> {
     let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
     if tty && !all {
         const SHOWN: usize = 12;
-        let others: Vec<(String, String)> = ws
-            .all_packages()?
+        // Extra, so a broken config elsewhere is only a warning here.
+        let all = ws.all_packages().unwrap_or_else(|e| {
+            eprintln!("giant: warning: {e:#}");
+            Vec::new()
+        });
+        let others: Vec<(String, String)> = all
             .iter()
             .filter(|p| p.rel != ctx && !p.rel.is_empty())
             .map(|p| {
