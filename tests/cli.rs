@@ -653,3 +653,14 @@ fn gc_a_directory_outside_a_workspace() {
     let out = elsewhere.run(&["cache", "gc", "--dir", dir, "--max-size", "0"]).ok();
     assert!(out.stdout.starts_with("removed 2 actions"), "{}", out.all());
 }
+
+#[test]
+fn init_reports_broken_rule_tasks() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[task.old]\nrule = '//r.star:gone'\n"),
+        ("r.star", "def gone(ctx):\n    fail('no crate named old')\n"),
+    ]);
+    let out = p.run(&["init"]).ok();
+    assert!(out.stderr.contains("//:old is broken") && out.stderr.contains("no crate named old"), "{}", out.all());
+    assert_eq!(p.run(&["init", "--check"]).code, 1);
+}

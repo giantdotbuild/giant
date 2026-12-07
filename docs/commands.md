@@ -52,7 +52,8 @@ giant init --check    # in CI: list missing tasks, exit 1 if there are any
 ```
 
 Rerunning is safe: init only adds tasks that aren't there yet, and keeps your edits and
-comments. It never removes tasks, so when a binary goes away, delete its task yourself. To keep
+comments. It never removes tasks. When a binary goes away, init warns that its task is broken (any rule
+task whose rule fails counts), and `--check` fails, so you can delete it. To keep
 init from adding a task back, list it in the package's `ignore_discovered` (see
 [config](config.md#package-settings)). A
 discoverer that fails (say `go` isn't installed) prints a warning and the others still run.

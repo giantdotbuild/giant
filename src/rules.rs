@@ -110,8 +110,13 @@ struct Recorder {
     reads: RefCell<Vec<Read>>,
 }
 
+/// A Starlark error as text. `fail()` messages are written for people, so
+/// they come without the traceback; everything else keeps its location.
 fn star_err(e: starlark::Error) -> anyhow::Error {
-    anyhow!("{e}")
+    match e.kind() {
+        starlark::ErrorKind::Fail(msg) => anyhow!("{}", msg.to_string().trim()),
+        _ => anyhow!("{e}"),
+    }
 }
 
 fn recorder<'a>(eval: &'a Evaluator) -> anyhow::Result<&'a Recorder> {

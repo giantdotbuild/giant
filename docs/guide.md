@@ -173,7 +173,7 @@ anywhere and `giant test` inside `crates/api` runs that crate's tests.
 
 `giant init` is safe to rerun. It adds tasks for new crates, binaries and scripts, and doesn't
 touch anything that's already there. In CI, `giant init --check` fails when something is
-missing, so new code doesn't go unbuilt.
+missing, or when a rule task is broken because its code was moved or deleted.
 
 If you delete a generated task on purpose, list it so init doesn't add it back:
 

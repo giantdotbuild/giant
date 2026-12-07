@@ -58,6 +58,8 @@ def cargo_binary(ctx):
     bin = ctx.attrs.get("bin", crate)
     flags, dir = _profile(ctx)
     meta = _cargo_metadata(ctx)
+    if not [t for p in meta["packages"] if p["name"] == crate for t in p["targets"] if t["name"] == bin and "bin" in t["kind"]]:
+        fail("crate `{}` has no binary `{}`".format(crate, bin))
     out = meta["target_directory"] + "/" + dir + "/" + bin
     return task(
         description = "cargo build {} ({})".format(bin, dir),

@@ -226,11 +226,30 @@ pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
         for (file, doc) in writes {
             std::fs::write(&file, doc)?;
         }
+    }
+    let broken = broken_rule_tasks(&ws)?;
+    if !check {
         println!("run `giant` to see your tasks");
     } else if missing {
         println!("run `giant init` to add them");
     }
-    Ok(i32::from(failed || (check && missing)))
+    Ok(i32::from(failed || (check && (missing || broken))))
+}
+
+/// Warn about rule tasks whose rule fails, typically because the code they
+/// build was moved or deleted. Returns whether there were any.
+fn broken_rule_tasks(ws: &Workspace) -> Result<bool> {
+    let mut broken = false;
+    for pkg in ws.all_packages()? {
+        for (name, _) in pkg.tasks.iter().filter(|(_, t)| t.rule.is_some()) {
+            let label = label::Label::new(pkg.rel.clone(), name);
+            if let Err(e) = ws.task(&label) {
+                eprintln!("warning: {label} is broken, delete it if its code is gone: {e:#}");
+                broken = true;
+            }
+        }
+    }
+    Ok(broken)
 }
 
 /// A file's text, or empty if it doesn't exist. Other errors are errors, so a
