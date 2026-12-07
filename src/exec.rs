@@ -382,10 +382,13 @@ fn restore(ctx: &Ctx, job: &Job, patterns: &[String], result: &ActionResult) -> 
     }
     for o in &result.outputs {
         let dest = job.root.join(&o.path);
-        let matches = std::fs::metadata(&dest).is_ok_and(|m| cache::is_executable(&m) == o.executable)
-            && ctx.hasher.hash(&o.path).is_ok_and(|h| h == o.hash);
+        let matches = ctx.hasher.hash(&o.path).is_ok_and(|h| h == o.hash)
+            && (o.link.is_some() || std::fs::metadata(&dest).is_ok_and(|m| cache::is_executable(&m) == o.executable));
         if !matches {
-            ctx.store.restore(&o.hash, &dest, o.executable)?;
+            match &o.link {
+                Some(target) => ctx.store.restore_link(target, &dest)?,
+                None => ctx.store.restore(&o.hash, &dest, o.executable)?,
+            }
             restored += 1;
         }
     }
@@ -394,7 +397,7 @@ fn restore(ctx: &Ctx, job: &Job, patterns: &[String], result: &ActionResult) -> 
 
 fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Vec<OutputFile>> {
     for p in patterns {
-        if !files::has_glob(p) && !root.join(p).exists() {
+        if !files::has_glob(p) && std::fs::symlink_metadata(root.join(p)).is_err() {
             bail!("declared output `{p}` was not produced");
         }
     }
@@ -403,9 +406,15 @@ fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Ve
         .into_iter()
         .map(|path| {
             let abs = root.join(&path);
+            if std::fs::symlink_metadata(&abs)?.is_symlink() {
+                let target = std::fs::read_link(&abs)?;
+                let hash = files::link_hash(&target);
+                let link = target.to_str().with_context(|| format!("symlink {path} points at a non-UTF-8 path"))?;
+                return Ok(OutputFile { path, hash, size: 0, executable: false, link: Some(link.into()) });
+            }
             let executable = std::fs::metadata(&abs).is_ok_and(|m| cache::is_executable(&m));
             let (hash, size) = store.put_file(&abs)?;
-            Ok(OutputFile { path, hash, size, executable })
+            Ok(OutputFile { path, hash, size, executable, link: None })
         })
         .collect()
 }

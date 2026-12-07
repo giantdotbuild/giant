@@ -1056,3 +1056,26 @@ fn go_binary_follows_locally_replaced_modules() {
     let out = build();
     assert!(!out.stderr.contains("up to date"), "{}", out.all());
 }
+
+#[test]
+fn symlinks_are_inputs_and_outputs_as_links() {
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            "[task.gen]\nrun = 'mkdir -p out/d && echo hi > out/f && ln -sfn f out/link && ln -sfn d out/dirlink && echo ran'\ninputs = ['src/**']\noutputs = ['out/**']\n",
+        ),
+        ("src/a.txt", "a\n"),
+    ]);
+    std::os::unix::fs::symlink("../elsewhere", p.root().join("src/dangling")).unwrap();
+    std::os::unix::fs::symlink("/", p.root().join("src/dir")).unwrap();
+    assert!(p.run(&["gen"]).ok().stdout.contains("ran"));
+    std::fs::remove_dir_all(p.root().join("out")).unwrap();
+    let out = p.run(&["gen"]).ok();
+    assert!(!out.stdout.contains("ran"), "{}", out.all());
+    assert_eq!(std::fs::read_link(p.root().join("out/link")).unwrap(), Path::new("f"));
+    assert_eq!(std::fs::read_link(p.root().join("out/dirlink")).unwrap(), Path::new("d"));
+    // A link pointing somewhere else is a change.
+    std::fs::remove_file(p.root().join("src/dangling")).unwrap();
+    std::os::unix::fs::symlink("../other", p.root().join("src/dangling")).unwrap();
+    assert!(p.run(&["gen"]).ok().stdout.contains("ran"));
+}

@@ -55,7 +55,11 @@ output in its own place, and each is cached separately.
 Declared outputs must exist after a successful run. On a cache hit, missing or modified outputs
 are restored, and files under the outputs that the cached run didn't produce are removed, so it
 looks the way that run left it. Two tasks shouldn't declare overlapping outputs, since restoring
-one would remove the other's files.
+one would remove the other's files. Symlinks are kept as links, in inputs and outputs, and count
+by where they point.
+
+On a miss, giant stores whatever is under the outputs after the run, including files an earlier
+run left there. If a task can stop producing a file, have it clear its output directory first.
 
 Only successful runs are cached.
 

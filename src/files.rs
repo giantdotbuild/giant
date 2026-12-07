@@ -84,7 +84,11 @@ impl Hasher {
     /// Hash a file given by workspace-relative path.
     pub fn hash(&self, rel: &str) -> Result<String> {
         let abs = self.root.join(rel);
-        let meta = fs::metadata(&abs).with_context(|| format!("reading {}", abs.display()))?;
+        let meta = fs::symlink_metadata(&abs).with_context(|| format!("reading {}", abs.display()))?;
+        // A link counts by where it points, even when that's a directory or nothing.
+        if meta.is_symlink() {
+            return Ok(link_hash(&fs::read_link(&abs)?));
+        }
         let mtime = nanos(meta.modified()?);
         let (size, ino) = (meta.len(), inode(&meta));
         if let Some(e) = self.entries.lock().unwrap().get(rel)
@@ -111,6 +115,11 @@ impl Hasher {
         let file = StatCacheFile { written_at: nanos(SystemTime::now()), entries };
         write_atomic(&self.path, &serde_json::to_vec(&file)?)
     }
+}
+
+/// The hash a symlink counts with: its target, set apart from file contents.
+pub fn link_hash(target: &Path) -> String {
+    hash_bytes(&[b"symlink\0".as_slice(), target.as_os_str().as_encoded_bytes()].concat())
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

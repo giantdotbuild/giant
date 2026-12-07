@@ -87,7 +87,8 @@ fn handle(store: &Store, req: Request, body: &[u8]) -> Result<Value> {
             // The output ID goes where a task's output path would, in a form that
             // passes as one.
             let path = PATH_SAFE.encode(B64.decode(&req.output_id)?);
-            let output = OutputFile { path, hash: hash.clone(), size: body.len() as u64, executable: false };
+            let output =
+                OutputFile { path, hash: hash.clone(), size: body.len() as u64, executable: false, link: None };
             store.put_action(&key, &ActionResult { outputs: vec![output], log: None, duration_ms: 0 })?;
             Ok(json!({ "DiskPath": store.blob_path(&hash) }))
         }

@@ -27,6 +27,9 @@ pub struct OutputFile {
     pub size: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub executable: bool,
+    /// A symlink's target. `hash` is then [`files::link_hash`] of it, not a blob.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,16 +55,26 @@ impl ActionResult {
     }
 
     /// Entries can come from a shared remote, so none may point outside the
-    /// workspace or the store: output paths relative and normalized, hashes hex.
+    /// workspace or the store: output paths relative and normalized, hashes hex,
+    /// links pointing inside the workspace, and no output under a link.
     fn is_safe(&self) -> bool {
         let hex = |h: &str| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        self.blobs().all(|h| hex(h))
-            && self.outputs.iter().all(|o| crate::label::normalize(&o.path).is_ok_and(|n| !n.is_empty() && n == o.path))
+        let links: Vec<String> =
+            self.outputs.iter().filter(|o| o.link.is_some()).map(|o| format!("{}/", o.path)).collect();
+        self.outputs.iter().all(|o| {
+            let dir = o.path.rsplit_once('/').map_or("", |(d, _)| d);
+            hex(&o.hash)
+                && crate::label::normalize(&o.path).is_ok_and(|n| !n.is_empty() && n == o.path)
+                && o.link
+                    .as_ref()
+                    .is_none_or(|t| !t.starts_with('/') && crate::label::normalize(&crate::label::join(dir, t)).is_ok())
+                && !links.iter().any(|l| o.path.starts_with(l.as_str()))
+        }) && self.log.iter().all(|h| hex(h))
     }
 
     /// Every blob the result refers to: outputs and the log.
     fn blobs(&self) -> impl Iterator<Item = &String> {
-        self.outputs.iter().map(|o| &o.hash).chain(&self.log)
+        self.outputs.iter().filter(|o| o.link.is_none()).map(|o| &o.hash).chain(&self.log)
     }
 }
 
@@ -264,6 +277,15 @@ impl Store {
         Ok(())
     }
 
+    pub fn restore_link(&self, target: &str, dest: &Path) -> Result<()> {
+        let dir = dest.parent().context("output has no parent dir")?;
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".giant-tmp-{}-{}", std::process::id(), files::unique()));
+        std::os::unix::fs::symlink(target, &tmp)?;
+        fs::rename(&tmp, dest).with_context(|| format!("restoring {}", dest.display()))?;
+        Ok(())
+    }
+
     /// Delete everything. Returns bytes freed.
     pub fn clean(&self) -> Result<u64> {
         let size = dir_size(&self.dir);
@@ -462,17 +484,34 @@ mod tests {
         let store = Store::open(tmp.path().to_path_buf(), None, true);
         let hash = store.put_bytes(b"x").unwrap();
         let entry = |path: &str, hash: &str| ActionResult {
-            outputs: vec![OutputFile { path: path.into(), hash: hash.into(), size: 1, executable: false }],
+            outputs: vec![OutputFile { path: path.into(), hash: hash.into(), size: 1, executable: false, link: None }],
             log: None,
             duration_ms: 0,
         };
+        let link = |path: &str, target: &str| ActionResult {
+            outputs: vec![OutputFile {
+                path: path.into(),
+                hash: files::link_hash(Path::new(target)),
+                size: 0,
+                executable: false,
+                link: Some(target.into()),
+            }],
+            log: None,
+            duration_ms: 0,
+        };
+        let mut through = link("out/l", "../src");
+        through.outputs.extend(entry("out/l/x", &hash).outputs);
         let cases = [
             ("ok", entry("out/x", &hash), true),
+            ("through a link", through, false),
             ("parent", entry("../x", &hash), false),
             ("absolute", entry("/etc/x", &hash), false),
             ("unnormalized", entry("out/../../x", &hash), false),
             ("hash path", entry("out/x", "../../secret"), false),
             ("missing blob", entry("out/x", &"ab".repeat(32)), false),
+            ("link out", link("out/l", "../../x"), false),
+            ("absolute link", link("out/l", "/etc"), false),
+            ("link in", link("out/l", "../src"), true),
         ];
         for (key, result, hit) in cases {
             write_atomic(&store.action_path(key), &serde_json::to_vec(&result).unwrap()).unwrap();
@@ -514,7 +553,7 @@ mod tests {
         assert_eq!(hash, files::hash_bytes(b"hello"));
 
         let result = ActionResult {
-            outputs: vec![OutputFile { path: "f".into(), hash: hash.clone(), size, executable: true }],
+            outputs: vec![OutputFile { path: "f".into(), hash: hash.clone(), size, executable: true, link: None }],
             log: Some(store.put_bytes(b"log").unwrap()),
             duration_ms: 1,
         };
@@ -541,6 +580,7 @@ mod tests {
                     hash: hash.clone(),
                     size: content.len() as u64,
                     executable: false,
+                    link: None,
                 }],
                 log: None,
                 duration_ms: 0,
@@ -587,7 +627,7 @@ mod tests {
 
     #[test]
     fn output_digest_ignores_log_and_duration() {
-        let o = vec![OutputFile { path: "a".into(), hash: "h".into(), size: 1, executable: false }];
+        let o = vec![OutputFile { path: "a".into(), hash: "h".into(), size: 1, executable: false, link: None }];
         let a = ActionResult { outputs: o.clone(), log: None, duration_ms: 1 };
         let b = ActionResult { outputs: o, log: Some("x".into()), duration_ms: 99 };
         assert_eq!(a.output_digest(), b.output_digest());
