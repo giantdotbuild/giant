@@ -190,8 +190,10 @@ impl Recorder {
 fn run_key(root: &Path, hasher: &Hasher, cmd: &[String], cwd: &str, inputs: &[String]) -> Result<String> {
     let files = files::hash_all(hasher, &Globs::new(inputs, &[])?.walk(root, true)?)?;
     let mut h = blake3::Hasher::new();
-    h.update(b"giant-rule-run-v1");
-    h.update(&serde_json::to_vec(&(cmd, cwd, files))?);
+    h.update(b"giant-rule-run-v2");
+    // Outputs like `cargo metadata`'s hold absolute paths, and PATH picks the tool.
+    let path = std::env::var("PATH").unwrap_or_default();
+    h.update(&serde_json::to_vec(&(root, path, cmd, cwd, files))?);
     Ok(h.finalize().to_hex().to_string())
 }
 

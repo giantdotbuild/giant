@@ -426,6 +426,19 @@ fn query_and_graph() {
 }
 
 #[test]
+fn rule_command_results_stay_with_their_checkout() {
+    let files = [
+        ("giant.toml", "[workspace]\n[task.where]\nrule = '//r.star:where'\n"),
+        ("r.star", "def where(ctx):\n    return task(run = 'echo at:' + ctx.run(['pwd']).strip())\n"),
+    ];
+    let a = Project::new(&files);
+    a.run(&["where"]).ok();
+    let b = Project::new(&files);
+    let out = Run::from(b.cmd(&["where"]).env("GIANT_CACHE_DIR", &a.cache).output().unwrap()).ok();
+    assert!(out.stdout.contains(&format!("at:{}", b.root().display())), "{}", out.all());
+}
+
+#[test]
 fn rule_backed_task() {
     let p = Project::new(&[
         ("giant.toml", "[workspace]\n"),
