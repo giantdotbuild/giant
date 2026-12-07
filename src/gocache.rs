@@ -5,7 +5,8 @@
 
 use crate::cache::{ActionResult, OutputFile, Store};
 use anyhow::{Context, Result};
-use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as PATH_SAFE};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -74,18 +75,19 @@ fn handle(store: &Store, req: Request, body: &[u8]) -> Result<Value> {
     let key = crate::files::hash_bytes(&[b"go\0".as_slice(), &B64.decode(&req.action_id)?].concat());
     match req.command.as_str() {
         "get" => Ok(match store.get_action(&key).and_then(|r| r.outputs.into_iter().next()) {
-            Some(o) => json!({
-                "OutputID": o.path,
+            Some(o) if let Ok(id) = PATH_SAFE.decode(&o.path) => json!({
+                "OutputID": B64.encode(id),
                 "Size": o.size,
                 "DiskPath": store.blob_path(&o.hash),
             }),
-            None => json!({ "Miss": true }),
+            _ => json!({ "Miss": true }),
         }),
         "put" => {
             let hash = store.put_bytes(body)?;
-            // The output ID goes where a task's output path would.
-            let output =
-                OutputFile { path: req.output_id, hash: hash.clone(), size: body.len() as u64, executable: false };
+            // The output ID goes where a task's output path would, in a form that
+            // passes as one.
+            let path = PATH_SAFE.encode(B64.decode(&req.output_id)?);
+            let output = OutputFile { path, hash: hash.clone(), size: body.len() as u64, executable: false };
             store.put_action(&key, &ActionResult { outputs: vec![output], log: None, duration_ms: 0 })?;
             Ok(json!({ "DiskPath": store.blob_path(&hash) }))
         }

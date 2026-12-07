@@ -51,6 +51,14 @@ impl ActionResult {
         h.finalize().to_hex().to_string()
     }
 
+    /// Entries can come from a shared remote, so none may point outside the
+    /// workspace or the store: output paths relative and normalized, hashes hex.
+    fn is_safe(&self) -> bool {
+        let hex = |h: &str| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        self.blobs().all(|h| hex(h))
+            && self.outputs.iter().all(|o| crate::label::normalize(&o.path).is_ok_and(|n| !n.is_empty() && n == o.path))
+    }
+
     /// Every blob the result refers to: outputs and the log.
     fn blobs(&self) -> impl Iterator<Item = &String> {
         self.outputs.iter().map(|o| &o.hash).chain(&self.log)
@@ -165,14 +173,16 @@ impl Store {
 
     pub fn get_action(&self, key: &str) -> Option<ActionResult> {
         let path = self.action_path(key);
-        if let Some(r) = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        let local: Option<ActionResult> = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        // A local entry whose blobs went missing is a miss, not a failure.
+        if let Some(r) = local.filter(|r| r.is_safe() && r.blobs().all(|h| self.blob_path(h).exists())) {
             // The mtime records the last use, for `gc`.
             let _ = fs::File::options().write(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
             return Some(r);
         }
         let remote = self.remote.as_ref()?;
         let bytes = remote.get(&action_shard(key))?;
-        let result: ActionResult = serde_json::from_slice(&bytes).ok()?;
+        let result: ActionResult = serde_json::from_slice(&bytes).ok().filter(ActionResult::is_safe)?;
         // Only trust a remote entry once every blob it names is local.
         for hash in result.blobs() {
             if !self.blob_path(hash).exists() {
@@ -445,6 +455,30 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsafe_or_incomplete_entries_are_misses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path().to_path_buf(), None, true);
+        let hash = store.put_bytes(b"x").unwrap();
+        let entry = |path: &str, hash: &str| ActionResult {
+            outputs: vec![OutputFile { path: path.into(), hash: hash.into(), size: 1, executable: false }],
+            log: None,
+            duration_ms: 0,
+        };
+        let cases = [
+            ("ok", entry("out/x", &hash), true),
+            ("parent", entry("../x", &hash), false),
+            ("absolute", entry("/etc/x", &hash), false),
+            ("unnormalized", entry("out/../../x", &hash), false),
+            ("hash path", entry("out/x", "../../secret"), false),
+            ("missing blob", entry("out/x", &"ab".repeat(32)), false),
+        ];
+        for (key, result, hit) in cases {
+            write_atomic(&store.action_path(key), &serde_json::to_vec(&result).unwrap()).unwrap();
+            assert_eq!(store.get_action(key).is_some(), hit, "{key}");
+        }
+    }
 
     #[test]
     fn s3_remotes() {
