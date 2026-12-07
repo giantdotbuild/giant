@@ -143,6 +143,8 @@ def discover_cargo(ctx):
     found = {}
     seen = {}
     manifests = ctx.glob(["**/Cargo.toml"])
+    if manifests and not ctx.which("cargo"):
+        fail("cargo isn't on PATH, so crates weren't discovered")
     # Workspace roots first. A crate under one that isn't a member (a test
     # fixture, vendored code) is skipped: cargo refuses to read it.
     roots = [m for m in manifests if "[workspace]" in ctx.read(m)]
@@ -185,7 +187,10 @@ def _go_name(path):
 def discover_go(ctx):
     """A go_binary task per main package and a test task per module."""
     found = {}
-    for mod in ctx.glob(["**/go.mod"]):
+    mods = ctx.glob(["**/go.mod"])
+    if mods and not ctx.which("go"):
+        fail("go isn't on PATH, so Go modules weren't discovered")
+    for mod in mods:
         dir = _parent(mod)
         listed = ctx.run_json(
             ["go", "list", "-C", dir or ".", "-json", "./..."],
@@ -239,7 +244,9 @@ def discover_docker(ctx):
     """A `docker build` task per Dockerfile. A COPY of a file named like a
     binary that the cargo or go discoverer finds makes the image depend on it."""
     bins = {}
-    for found in [discover_cargo(ctx), discover_go(ctx)]:
+    # Without cargo or go their binaries are unknown, and images just don't depend on them.
+    for tool, discover in [("cargo", discover_cargo), ("go", discover_go)]:
+        found = discover(ctx) if ctx.which(tool) else {}
         for pkg, tasks in found.items():
             for name, entry in tasks.items():
                 if entry.get("rule") in ("cargo_binary", "go_binary"):

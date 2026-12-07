@@ -1208,3 +1208,21 @@ fn log_keeps_the_last_run_even_when_it_failed() {
     p.run(&["build"]).ok();
     assert!(p.run(&["log", "build"]).ok().stdout.contains("good"));
 }
+
+#[test]
+fn init_says_which_tool_is_missing() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\n"),
+        ("src/main.rs", "fn main() {}\n"),
+        ("tool/go.mod", "module x\n"),
+        ("Dockerfile", "FROM scratch\nCOPY target/release/a /a\n"),
+    ]);
+    let empty = p.root().join("empty-path");
+    fs::create_dir(&empty).unwrap();
+    let out = Run::from(p.cmd(&["init"]).env("PATH", &empty).output().unwrap());
+    assert!(out.stderr.contains("cargo isn't on PATH, so crates weren't discovered"), "{}", out.all());
+    assert!(out.stderr.contains("go isn't on PATH"), "{}", out.all());
+    assert!(!out.stderr.contains("Traceback"), "{}", out.all());
+    assert!(out.stdout.contains("added //:image"), "{}", out.all());
+}
