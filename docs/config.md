@@ -142,7 +142,8 @@ outputs = ["dist/"]
   ignored directory (`gen/**`) still sees its files.
 - `inputs = []` is valid: the key is then just the command and the dependencies' outputs.
 - Declared outputs must exist after a successful run. On a cache hit, missing or modified
-  outputs are restored; files in output directories that aren't in the cache are left alone.
+  outputs are restored, and files matching the outputs that the cached run didn't produce are
+  removed, so the outputs look exactly like that run left them.
 - Only successful runs are cached.
 
 With `depfile`, the command writes a Make-style dep file listing what it read. After that, a

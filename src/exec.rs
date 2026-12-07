@@ -281,7 +281,7 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
             ctx.store.get_action(&narrowed).map(|r| (r, true))
         });
         if let Some((result, narrowed)) = hit {
-            let restored = restore(ctx, job, &result)?;
+            let restored = restore(ctx, job, &spec.outputs, &result)?;
             ctx.bus.emit(Event::CacheHit { task: task.clone(), key: key.clone(), restored, narrowed });
             let digest = result.output_digest();
             let unchanged = last.as_ref().is_some_and(|l| l.key == key && l.output_digest == digest);
@@ -355,8 +355,18 @@ fn read_depfile(root: &Path, cwd: &str, depfile: &str, inputs: &BTreeMap<String,
     Ok(read)
 }
 
-fn restore(ctx: &Ctx, job: &Job, result: &ActionResult) -> Result<usize> {
+/// Make the outputs match a cached result: restore missing or changed files,
+/// and remove files under the output patterns that the result doesn't have
+/// (left over from an earlier run). Returns how many files changed.
+fn restore(ctx: &Ctx, job: &Job, patterns: &[String], result: &ActionResult) -> Result<usize> {
     let mut restored = 0;
+    let keep: BTreeSet<&str> = result.outputs.iter().map(|o| o.path.as_str()).collect();
+    for path in Globs::new(patterns, &[])?.walk(&job.root, false)? {
+        if !keep.contains(path.as_str()) {
+            std::fs::remove_file(job.root.join(&path))?;
+            restored += 1;
+        }
+    }
     for o in &result.outputs {
         let dest = job.root.join(&o.path);
         let matches = std::fs::metadata(&dest).is_ok_and(|m| cache::is_executable(&m) == o.executable)

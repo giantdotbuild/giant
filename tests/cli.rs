@@ -664,3 +664,20 @@ fn init_reports_broken_rule_tasks() {
     assert!(out.stderr.contains("//:old is broken") && out.stderr.contains("no crate named old"), "{}", out.all());
     assert_eq!(p.run(&["init", "--check"]).code, 1);
 }
+
+#[test]
+fn restore_removes_stale_output_files() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.gen]\nrun = 'mkdir -p out && cp in/* out/'\ninputs = ['in/']\noutputs = ['out/']\n",
+    )]);
+    p.write("in/a.txt", "a");
+    p.run(&["gen"]).ok();
+    p.write("in/b.txt", "b");
+    p.run(&["gen"]).ok();
+    // Back to the first state: a cache hit, and out/b.txt from the second run must go.
+    fs::remove_file(p.root().join("in/b.txt")).unwrap();
+    p.run(&["gen"]).ok();
+    assert!(p.root().join("out/a.txt").exists());
+    assert!(!p.root().join("out/b.txt").exists());
+}

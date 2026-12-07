@@ -88,7 +88,6 @@ runtime.
 
 - No sandboxing. Declared inputs are trusted.
 - No remote execution, only remote caching.
-- Stale files in output directories aren't cleaned up on restore.
 - Only tested on Linux so far.
 - It's early days. The config format and cache layout may still change.
 
