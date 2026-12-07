@@ -88,7 +88,7 @@ def cargo_clippy(ctx):
     return task(
         description = "cargo clippy -p " + crate,
         run = [["cargo", "clippy", "-p", crate, "--all-targets", "--", "-D", "warnings"]],
-        inputs = _cargo_inputs(meta, crate),
+        inputs = _cargo_inputs(meta, crate) + [relpath(meta["workspace_root"] + "/" + f) for f in ["clippy.toml", ".clippy.toml"]],
     )
 
 def go_binary(ctx):
