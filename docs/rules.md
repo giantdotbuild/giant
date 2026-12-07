@@ -54,6 +54,30 @@ load("helpers.star", "slugify")       # relative to this file
 The function receives `ctx` and returns `task(...)` with the same fields as a task in
 `giant.toml`.
 
+### Several tasks
+
+A rule can return a list of tasks, so each piece is cached on its own. Give the extra ones a
+`name`; `name = "logo"` on the task `assets` becomes `assets#logo`. In `deps`, `#logo` refers
+to a sibling.
+
+```python
+def images(ctx):
+    tasks = []
+    for src in ctx.glob(["img/*.png"]):
+        name = src.removeprefix("img/").removesuffix(".png")
+        tasks.append(task(
+            name = name,
+            run = "pngquant {} -o out/{}.png".format(src, name),
+            inputs = [src],
+            outputs = ["out/{}.png".format(name)],
+        ))
+    return tasks
+```
+
+`giant assets` runs them all; a changed image reruns only its own task. The one task without
+a `name`, if any, is `assets` itself; without one, `assets` just depends on all the others.
+`giant assets#logo` runs a single piece. Generated tasks don't show up in `giant list`.
+
 ### ctx
 
 | Member | |

@@ -496,3 +496,39 @@ fn extra_words_are_appended() {
     assert_eq!(p.run(&["t", "--", "--flag"]).ok().stdout, "got --flag\n");
     assert_eq!(p.run(&["uses", "x", "y"]).ok().stdout, "first=x\n");
 }
+
+#[test]
+fn rule_returning_several_tasks() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[task.all]\nrule = '//rules/each.star:each'\n"),
+        (
+            "rules/each.star",
+            r##"
+def each(ctx):
+    tasks = []
+    for f in ctx.glob(["parts/*.txt"]):
+        name = f.removeprefix("parts/").removesuffix(".txt")
+        tasks.append(task(name = name, run = "tr a-z A-Z < {} > out/{}".format(f, name), inputs = [f], outputs = ["out/" + name]))
+    tasks.append(task(run = "cat out/* > all.txt", deps = ["#" + t["name"] for t in tasks], inputs = ["out/*"], outputs = ["all.txt"]))
+    return tasks
+"##,
+        ),
+        ("parts/a.txt", "a\n"),
+        ("parts/b.txt", "b\n"),
+        ("out/.keep", ""),
+    ]);
+    let out = p.run(&["all"]).ok().stderr;
+    assert!(out.contains("all#a") && out.contains("all#b"), "{out}");
+    assert_eq!(p.read("all.txt"), "A\nB\n");
+
+    // One changed part reruns only its own task and the combining one.
+    p.write("parts/b.txt", "bb\n");
+    let out = p.run(&["all"]).ok().stderr;
+    assert!(out.contains("≡ all#a") && !out.contains("≡ all#b"), "{out}");
+    assert_eq!(p.read("all.txt"), "A\nBB\n");
+
+    // Generated tasks can be run on their own; unknown ones are an error.
+    p.run(&["-f", "all#a"]).ok();
+    let missing = p.run(&["all#zzz"]);
+    assert!(missing.code != 0 && missing.stderr.contains("made no task //:all#zzz"), "{}", missing.stderr);
+}

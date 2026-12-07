@@ -63,6 +63,9 @@ enum Read {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuleTask {
+    /// Set on the extra tasks of a rule returning a list: `name = "serde"` on
+    /// `//pkg:build` becomes `//pkg:build#serde`.
+    pub name: Option<String>,
     pub description: Option<String>,
     pub run: Option<Run>,
     #[serde(default)]
@@ -80,7 +83,7 @@ pub struct RuleTask {
 struct Memo {
     key: String,
     reads: Vec<Read>,
-    result: RuleTask,
+    result: Vec<RuleTask>,
 }
 
 pub struct Rules {
@@ -330,8 +333,9 @@ impl Rules {
         Ok(())
     }
 
-    /// Expand a rule-backed task into a plain one.
-    pub fn expand(&self, label: &Label, cfg: &TaskConfig) -> Result<TaskConfig> {
+    /// The tasks a rule task expands to, as (name, config): the task itself
+    /// first, then any extra `name#sub` tasks the rule returned.
+    pub fn expand(&self, label: &Label, cfg: &TaskConfig) -> Result<Vec<(String, TaskConfig)>> {
         let rule = cfg.rule.as_deref().expect("expand is only called for rule tasks");
         let (module_id, func) = self.locate(rule, &label.pkg)?;
         let mut sources = Sources::default();
@@ -353,7 +357,7 @@ impl Rules {
                 memo.result
             }
         };
-        Ok(merge(cfg, result))
+        split(label, cfg, result).with_context(|| format!("rule `{rule}` for {label}"))
     }
 
     fn memo_path(&self, label: &Label) -> PathBuf {
@@ -380,7 +384,7 @@ impl Rules {
         func: &str,
         label: &Label,
         attrs: serde_json::Value,
-    ) -> Result<(RuleTask, Vec<Read>)> {
+    ) -> Result<(Vec<RuleTask>, Vec<Read>)> {
         let globals = globals();
         let rec = Recorder {
             root: self.root.clone(),
@@ -429,8 +433,9 @@ impl Rules {
             }),
         )?;
         let value = out.context("rule did not run")??;
-        let task: RuleTask = serde_json::from_value(value).context("rule result")?;
-        Ok((task, rec.reads.into_inner()))
+        let value = if value.is_array() { value } else { serde_json::Value::Array(vec![value]) };
+        let tasks = serde_json::from_value(value).context("rule result")?;
+        Ok((tasks, rec.reads.into_inner()))
     }
 }
 
@@ -477,6 +482,39 @@ fn resolve_load(from: &str, target: &str) -> Result<String> {
     }
     let dir = from.strip_prefix("//").and_then(|f| f.rsplit_once('/')).map_or("", |(d, _)| d);
     Ok(format!("//{}", label::normalize(&label::join(dir, target))?))
+}
+
+/// Turn a rule's tasks into configs. The unnamed one is the task itself,
+/// merged with its TOML; without one, the task depends on all the others.
+/// Extra tasks get the TOML's env, dir and shell. `#sub` in deps names a
+/// sibling.
+fn split(label: &Label, cfg: &TaskConfig, tasks: Vec<RuleTask>) -> Result<Vec<(String, TaskConfig)>> {
+    let entry = &label.name;
+    let (mut main, subs): (Vec<_>, Vec<_>) = tasks.into_iter().partition(|t| t.name.is_none());
+    if main.len() > 1 {
+        bail!("returned {} tasks without a `name`; at most one is allowed", main.len());
+    }
+    let main = main.pop().unwrap_or_else(|| RuleTask {
+        deps: subs.iter().flat_map(|t| &t.name).map(|n| format!("#{n}")).collect(),
+        ..Default::default()
+    });
+    let base =
+        TaskConfig { env: cfg.env.clone(), dir: cfg.dir.clone(), shell: cfg.shell.clone(), ..Default::default() };
+    let mut out = vec![(entry.clone(), merge(cfg, main))];
+    for t in subs {
+        let name = t.name.as_deref().unwrap_or_default();
+        if name.is_empty() || name.contains(['#', '/', ':']) || name.contains(char::is_whitespace) {
+            bail!("invalid task name `{name}`");
+        }
+        let full = format!("{entry}#{name}");
+        out.push((full, merge(&base, t)));
+    }
+    for d in out.iter_mut().flat_map(|(_, t)| &mut t.deps) {
+        if d.starts_with('#') {
+            *d = format!("{entry}{d}");
+        }
+    }
+    Ok(out)
 }
 
 /// Fields set in giant.toml win over the rule's; deps and env are combined.
@@ -553,7 +591,7 @@ def copy(ctx):
             ("pkg/src/b.txt", "b"),
         ]);
         let label = Label::new("pkg", "copy");
-        let t = f.rules.expand(&label, &task("//rules/copy.star:copy", &[("out", "all.txt")])).unwrap();
+        let t = f.rules.expand(&label, &task("//rules/copy.star:copy", &[("out", "all.txt")])).unwrap().remove(0).1;
         assert_eq!(t.run.unwrap().steps(), ["cat src/a.txt src/b.txt > all.txt"]);
         assert_eq!(t.inputs.unwrap(), ["src/a.txt", "src/b.txt"]);
         assert_eq!(t.outputs, ["all.txt"]);
@@ -573,13 +611,13 @@ def copy(ctx):
         assert_eq!(runs(), 1, "second expansion reuses the memo");
 
         fs::write(f.root.join("pkg/src/b.txt"), "b").unwrap();
-        let t = f.rules.expand(&label, &cfg).unwrap();
+        let t = f.rules.expand(&label, &cfg).unwrap().remove(0).1;
         assert_eq!(t.inputs.unwrap().len(), 2);
         assert_eq!(runs(), 2, "glob changed: rule and its command rerun");
 
         // Rule source changes invalidate too.
         fs::write(f.root.join("rules/helpers.star"), "prefix = 'cat -n'\n").unwrap();
-        let t = f.rules.expand(&label, &cfg).unwrap();
+        let t = f.rules.expand(&label, &cfg).unwrap().remove(0).1;
         assert!(t.run.unwrap().steps()[0].starts_with("cat -n"));
         assert_eq!(runs(), 2, "same command and inputs: cached run");
     }
@@ -590,7 +628,7 @@ def copy(ctx):
         let mut cfg = task("//rules/copy.star:copy", &[("out", "o")]);
         cfg.run = Some(Run::Script("custom".into()));
         cfg.deps = vec!["x".into()];
-        let t = f.rules.expand(&Label::new("", "c"), &cfg).unwrap();
+        let t = f.rules.expand(&Label::new("", "c"), &cfg).unwrap().remove(0).1;
         assert_eq!(t.run.unwrap().steps(), ["custom"]);
         assert_eq!(t.deps, ["x"]);
     }
