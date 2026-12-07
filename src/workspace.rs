@@ -131,7 +131,11 @@ impl Workspace {
             && std::env::var_os("GOCACHEPROG").is_none()
             && let Ok(exe) = std::env::current_exe()
         {
-            env.insert("GOCACHEPROG".into(), format!("{} cache gocacheprog", exe.display()));
+            // go splits the value on spaces but honors quotes. `--builtin` so a task
+            // named `cache` doesn't take over.
+            let exe = exe.display().to_string();
+            let exe = if exe.contains(char::is_whitespace) { format!("'{exe}'") } else { exe };
+            env.insert("GOCACHEPROG".into(), format!("{exe} --builtin cache gocacheprog"));
         }
         env
     }

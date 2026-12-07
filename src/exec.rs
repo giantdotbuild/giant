@@ -424,7 +424,7 @@ fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Arc<Mutex<Vec<u8>>>>) ->
                 (prog, cmd)
             }
         };
-        cmd.current_dir(&cwd).envs(&job.env).envs(&job.tool_env);
+        cmd.current_dir(&cwd).envs(&job.tool_env).envs(&job.env);
         ctx.jobserver.configure_make(&mut cmd);
         let status = match io {
             Io::Inherit => {

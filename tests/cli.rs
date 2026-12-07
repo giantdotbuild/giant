@@ -952,6 +952,18 @@ fn compilers_setting_wires_go() {
 }
 
 #[test]
+fn gocacheprog_command_reaches_the_builtin() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[workspace]\n[workspace.cache]\nremote = 'http://127.0.0.1:1'\ncompilers = true\n[task]\ncache = 'echo hijacked'\ngo = 'eval \"$GOCACHEPROG\" < /dev/null'\n[task.own]\nrun = 'echo \"[$GOCACHEPROG]\"'\nenv = { GOCACHEPROG = 'off' }\n",
+    )]);
+    let out = Run::from(p.cmd(&["go"]).env_remove("GOCACHEPROG").output().unwrap()).ok();
+    assert!(out.stdout.contains("KnownCommands") && !out.stdout.contains("hijacked"), "{}", out.all());
+    let own = Run::from(p.cmd(&["own"]).env_remove("GOCACHEPROG").output().unwrap()).ok();
+    assert!(own.stdout.contains("[off]"), "{}", own.all());
+}
+
+#[test]
 fn broken_sccache_is_skipped_with_a_warning() {
     let p = compilers_project(true, "echo \"[${RUSTC_WRAPPER-}]\"");
     let bin = p.root().join("bin");
