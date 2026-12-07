@@ -1143,3 +1143,26 @@ fn events_on_stdout_stay_parseable() {
         assert!(out.stderr.contains("from-a"), "{}", out.all());
     }
 }
+
+#[test]
+fn exists_skips_a_result_found_elsewhere() {
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            "[task.image]\nrun = 'mkdir -p reg && touch reg/$GIANT_KEY && echo built'\nexists = 'test -e reg/$GIANT_KEY'\ninputs = ['src/**']\n",
+        ),
+        ("src/a", "1"),
+    ]);
+    let fresh_runner = || fs::remove_dir_all(&p.cache).and(fs::remove_dir_all(p.root().join(".giant"))).unwrap();
+    assert!(p.run(&["image"]).ok().stdout.contains("built"));
+    // Same inputs on a machine with an empty cache: the check finds it.
+    fresh_runner();
+    let out = p.run(&["image"]).ok();
+    assert!(!out.stdout.contains("built") && out.all().contains("exists"), "{}", out.all());
+    // New inputs, new key: the check fails and the task runs.
+    p.write("src/a", "2");
+    assert!(p.run(&["image"]).ok().stdout.contains("built"));
+    // --force builds without asking.
+    assert!(p.run(&["--force", "image"]).ok().stdout.contains("built"));
+    assert_eq!(fs::read_dir(p.root().join("reg")).unwrap().count(), 2);
+}

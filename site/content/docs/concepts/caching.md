@@ -82,6 +82,24 @@ that, a change to an input the dep file doesn't mention is still a cache hit. Ad
 an input file is always a miss. A dep file narrows the inputs and never extends them. The cargo
 rules use cargo's own dep files this way.
 
+## Results kept elsewhere
+
+Some results don't live in files: an image pushed to a registry, a package published somewhere.
+For those, `exists` is a command that succeeds when the result is already there. On a cache miss,
+giant runs it first, and if it succeeds the task counts as done without running.
+
+```toml,name=giant.toml
+[task.image]
+run = "docker build -t reg.example.com/api:$GIANT_KEY . && docker push reg.example.com/api:$GIANT_KEY"
+exists = "docker manifest inspect reg.example.com/api:$GIANT_KEY"
+inputs = ["src/**", "Dockerfile"]
+```
+
+The check has to look for something that changes with the inputs. With a fixed tag like `latest`,
+the task would never run again. `$GIANT_KEY`, the task's cache key, is the easy way: it's set
+for the check and for `run`, and it's the same on every machine for the same inputs. The check's
+output is discarded, and `-f` skips it.
+
 ## The catch
 
 There's no sandbox. The cache is only as good as `inputs`, so a task that reads a file it doesn't

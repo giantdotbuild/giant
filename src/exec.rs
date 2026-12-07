@@ -184,7 +184,7 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
         match result {
             Ok(o) => {
                 match o.status {
-                    Status::Cached | Status::Fresh => cached += 1,
+                    Status::Cached | Status::Fresh | Status::Exists => cached += 1,
                     _ if plan.nodes[i].task.run.is_some() => ran += 1,
                     _ => {}
                 }
@@ -247,7 +247,7 @@ fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Resu
     let result = if job.cache.is_some() {
         execute_cached(ctx, job, deps, io)
     } else {
-        run_steps(ctx, job, io, None).map(|()| (Status::Ok, None))
+        run_steps(ctx, job, io, None, None).map(|()| (Status::Ok, None))
     };
     let duration_ms = start.elapsed().as_millis() as u64;
     match result {
@@ -316,9 +316,16 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
     };
     ctx.bus.emit(Event::CacheMiss { task: task.clone(), key: key.clone(), reasons });
 
+    // Found elsewhere counts as a run that produced nothing, so it's stored like one.
+    let found = match &spec.exists {
+        Some(check) if !ctx.force => exists(job, check, &key)?,
+        _ => false,
+    };
     let start = Instant::now();
     let log = Mutex::new(Vec::new());
-    run_steps(ctx, job, io, Some(&log))?;
+    if !found {
+        run_steps(ctx, job, io, Some(&log), Some(&key))?;
+    }
     let duration_ms = start.elapsed().as_millis() as u64;
 
     let outputs = collect_outputs(&ctx.store, &job.root, &spec.outputs)?;
@@ -338,7 +345,7 @@ fn execute_cached(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) 
     let digest = result.output_digest();
     LastRun { label: task, key, output_digest: digest.clone(), parts, read, log: log_hash }
         .save(&ctx.state_dir, &job.label)?;
-    Ok((Status::Ok, Some(digest)))
+    Ok((if found { Status::Exists } else { Status::Ok }, Some(digest)))
 }
 
 /// The inputs whose contents count after a dep file: the files it lists, and
@@ -419,26 +426,42 @@ fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Ve
         .collect()
 }
 
-fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Mutex<Vec<u8>>>) -> Result<()> {
+/// The process for one step, in the task's directory and environment. Cached
+/// tasks also get their key as `$GIANT_KEY`.
+fn command<'a>(job: &'a Job, step: &'a Step, key: Option<&str>) -> Result<(&'a str, Command)> {
+    let (prog, mut cmd) = match step {
+        Step::Shell(script) => {
+            let (prog, shell_args) = job.shell.split_first().context("empty shell")?;
+            let mut cmd = Command::new(prog);
+            cmd.args(shell_args).arg(script).arg(&job.label.name).args(&job.args);
+            (prog, cmd)
+        }
+        Step::Argv(argv) => {
+            let (prog, args) = argv.split_first().context("empty argument list in `run`")?;
+            let mut cmd = Command::new(prog);
+            cmd.args(args);
+            (prog, cmd)
+        }
+    };
+    cmd.current_dir(job.cwd.abs(&job.root)).envs(&job.tool_env).envs(&job.env);
+    if let Some(key) = key {
+        cmd.env("GIANT_KEY", key);
+    }
+    Ok((prog, cmd))
+}
+
+/// Run a task's `exists` check, quietly: a failing check is an ordinary answer.
+fn exists(job: &Job, check: &Step, key: &str) -> Result<bool> {
+    let (prog, mut cmd) = command(job, check, Some(key))?;
+    let status = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    Ok(status.with_context(|| format!("starting `{prog}` for the exists check"))?.success())
+}
+
+fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Mutex<Vec<u8>>>, key: Option<&str>) -> Result<()> {
     let task = job.label.to_string();
-    let cwd = job.root.join(&job.cwd);
     for step in &job.steps {
         ctx.bus.emit(Event::Command { task: task.clone(), command: step.to_string() });
-        let (prog, mut cmd) = match step {
-            Step::Shell(script) => {
-                let (prog, shell_args) = job.shell.split_first().context("empty shell")?;
-                let mut cmd = Command::new(prog);
-                cmd.args(shell_args).arg(script).arg(&job.label.name).args(&job.args);
-                (prog, cmd)
-            }
-            Step::Argv(argv) => {
-                let (prog, args) = argv.split_first().context("empty argument list in `run`")?;
-                let mut cmd = Command::new(prog);
-                cmd.args(args);
-                (prog, cmd)
-            }
-        };
-        cmd.current_dir(&cwd).envs(&job.tool_env).envs(&job.env);
+        let (prog, mut cmd) = command(job, step, key)?;
         ctx.jobserver.configure_make(&mut cmd);
         let status = match io {
             Io::Inherit => {

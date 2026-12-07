@@ -21,6 +21,8 @@ pub enum Status {
     Cached,
     /// Outputs on disk already matched the cache: nothing to do.
     Fresh,
+    /// The `exists` check found the result elsewhere: nothing to do.
+    Exists,
     Failed,
     /// Not run because a dependency failed or the build was aborted.
     Skipped,

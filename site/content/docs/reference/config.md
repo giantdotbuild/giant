@@ -70,6 +70,7 @@ run = "cargo build --release"
 | `inputs` | Makes the task cached. Globs, `!excludes` and `$VARS` |
 | `outputs` | Files and directories the task produces, restored on a cache hit |
 | `depfile` | A Make-style dep file the command writes, to narrow `inputs`. It narrows only the file types it lists |
+| `exists` | A command that succeeds when the result already exists elsewhere, like an image in a registry. Checked on a cache miss; see [Results kept elsewhere](@/docs/concepts/caching.md#results-kept-elsewhere) |
 | `cache` | `false` to always run, even with inputs or a rule that caches; for live or flaky tests |
 | `interactive` | Attach the terminal and run alone |
 | `cpus` | `-j` slots the task takes: a number, or `"all"` to run alone |
@@ -77,7 +78,8 @@ run = "cargo build --release"
 | `aliases` | Other names for the task |
 | `rule` | Compute the task with a [rule](@/docs/reference/rules.md); other fields go to the rule |
 
-A task with `outputs` needs `inputs`, since only cached tasks have outputs to restore.
+A task with `outputs` needs `inputs`, since only cached tasks have outputs to restore. A task with
+`exists` needs `inputs` and no `outputs`.
 
 ## Environment of a running task
 
@@ -85,6 +87,7 @@ A task with `outputs` needs `inputs`, since only cached tasks have outputs to re
 - `GIANT_PACKAGE`: package path, like `svc/api` (empty for the root)
 - `GIANT_PACKAGE_DIR`: absolute package directory
 - `GIANT_TASK`: the task's label, like `//svc/api:build`
+- `GIANT_KEY`: the cache key, for cached tasks. It changes whenever an input does
 
 Tasks also get a make jobserver in `MAKEFLAGS` and `CARGO_MAKEFLAGS`.
 

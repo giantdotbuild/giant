@@ -112,6 +112,9 @@ pub struct TaskConfig {
     pub outputs: Vec<String>,
     /// Make-style dep file the command writes, listing the files it read.
     pub depfile: Option<String>,
+    /// A command that succeeds when the task's result already exists elsewhere,
+    /// like an image in a registry tagged with `$GIANT_KEY`. Checked on a cache miss.
+    pub exists: Option<String>,
     /// `cache = false`: always run, even with inputs (live or flaky tests).
     pub cache: Option<bool>,
     /// Run with the terminal attached and nothing else running alongside.
@@ -227,6 +230,9 @@ impl Config {
                 if !t.outputs.is_empty() && t.inputs.is_none() && t.rule.is_none() {
                     bail!("task `{name}` has outputs but no inputs; add `inputs` so it can be cached");
                 }
+                if t.exists.is_some() && (t.inputs.is_none() || !t.outputs.is_empty()) && t.rule.is_none() {
+                    bail!("task `{name}`: `exists` needs `inputs` and no `outputs`");
+                }
             }
         }
         Ok(cfg)
@@ -295,6 +301,13 @@ mod tests {
     #[test]
     fn outputs_need_inputs() {
         assert!(Config::parse("[task.a]\nrun = 'x'\noutputs = ['o']\n").is_err());
+    }
+
+    #[test]
+    fn exists_needs_inputs_and_no_outputs() {
+        assert!(Config::parse("[task.a]\nrun = 'x'\nexists = 'y'\n").is_err());
+        assert!(Config::parse("[task.a]\nrun = 'x'\nexists = 'y'\ninputs = []\noutputs = ['o']\n").is_err());
+        assert!(Config::parse("[task.a]\nrun = 'x'\nexists = 'y'\ninputs = []\n").is_ok());
     }
 
     #[test]

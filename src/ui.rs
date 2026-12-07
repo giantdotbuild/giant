@@ -265,7 +265,7 @@ impl Terminal {
                 if let Some(live) = &mut self.live {
                     let started = live.running.remove(task).is_some() | live.attached.remove(task);
                     live.done += usize::from(started);
-                    live.cached += usize::from(matches!(status, Status::Cached | Status::Fresh));
+                    live.cached += usize::from(matches!(status, Status::Cached | Status::Fresh | Status::Exists));
                 }
                 let name = self.colored_name(task);
                 let reason =
@@ -277,6 +277,7 @@ impl Terminal {
                     Status::Ok => return,
                     Status::Cached => format!("{} {name} {}", s.cyan("≡"), s.dim("cached")),
                     Status::Fresh => format!("{} {name} {}", s.cyan("≡"), s.dim("up to date")),
+                    Status::Exists => format!("{} {name} {}", s.cyan("≡"), s.dim("exists")),
                     Status::Failed => {
                         self.failures.push(task.clone());
                         let why = match (error, exit_code) {

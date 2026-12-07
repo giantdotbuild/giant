@@ -53,6 +53,8 @@ pub struct CacheSpec {
     pub depfile: Option<String>,
     /// `[workspace] inputs` files. Kept apart because a dep file never narrows them.
     pub workspace: Vec<String>,
+    /// Run on a miss; success means the result exists elsewhere.
+    pub exists: Option<Step>,
 }
 
 impl Job {
@@ -131,6 +133,11 @@ impl Job {
                     env_inputs: env_inputs.into_iter().chain(ws_env).collect(),
                     depfile: t.depfile.as_deref().map(|d| files::to_workspace_pattern(d, &cwd)).transpose()?,
                     workspace,
+                    exists: t
+                        .exists
+                        .as_ref()
+                        .map(|e| args::substitute_step(&Step::Shell(e.clone()), &bound, &raw))
+                        .transpose()?,
                     ..Default::default()
                 };
                 for o in sub(&t.outputs)? {
@@ -191,6 +198,7 @@ impl Job {
             files,
             workspace,
             deps,
+            exists: spec.exists.clone(),
             outputs: spec.outputs.clone(),
         })
     }
@@ -228,6 +236,8 @@ pub struct KeyParts {
     pub workspace: BTreeMap<RelPath, String>,
     pub deps: BTreeMap<String, String>,
     pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exists: Option<Step>,
 }
 
 impl KeyParts {
@@ -268,6 +278,9 @@ impl KeyParts {
         }
         if self.outputs != old.outputs {
             out.push("declared outputs changed".into());
+        }
+        if self.exists != old.exists {
+            out.push("exists check changed".into());
         }
         diff_maps(&old.env, &self.env, "env ", &mut out);
         let fmt_opt = |o: &Option<String>| o.clone().unwrap_or_else(|| "<unset>".into());

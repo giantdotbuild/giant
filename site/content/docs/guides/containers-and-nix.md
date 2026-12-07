@@ -22,7 +22,9 @@ context, change `run` (init won't touch it again), for example with `dir = "//"`
 `-f crates/api/Dockerfile`.
 
 Image tasks aren't cached by giant. The image lives in the Docker daemon, and Docker's layer cache
-already skips unchanged steps.
+already skips unchanged steps. To skip building and pushing an image that's already in a registry,
+tag it with `$GIANT_KEY` and add an
+[`exists` check](@/docs/concepts/caching.md#results-kept-elsewhere).
 
 ## Nix
 

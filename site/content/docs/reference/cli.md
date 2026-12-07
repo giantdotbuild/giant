@@ -161,5 +161,5 @@ child processes. A second one kills them and exits.
 ```
 
 Events: `build_started`, `task_started`, `cache_hit`, `cache_miss`, `command`, `output`,
-`task_finished` (with `status`: `ok`, `cached`, `fresh`, `failed` or `skipped`) and
+`task_finished` (with `status`: `ok`, `cached`, `fresh`, `exists`, `failed` or `skipped`) and
 `build_finished`. Every event has `ts`, milliseconds since the Unix epoch.
