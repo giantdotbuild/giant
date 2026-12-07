@@ -144,6 +144,9 @@ outputs = ["dist/"]
 - Declared outputs must exist after a successful run. On a cache hit, missing or modified
   outputs are restored, and files matching the outputs that the cached run didn't produce are
   removed, so the outputs look exactly like that run left them.
+- Two tasks shouldn't declare overlapping outputs (`out/` and `out/b.txt`): restoring one
+  would remove the other's files.
+- Patterns can't point outside the workspace: `..` past the root and absolute paths are errors.
 - Only successful runs are cached.
 
 With `depfile`, the command writes a Make-style dep file listing what it read. After that, a

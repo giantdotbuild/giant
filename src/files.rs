@@ -168,11 +168,12 @@ fn add_pattern(set: &mut GlobSetBuilder, p: &str) -> Result<String> {
 pub fn to_workspace_pattern(pattern: &str, pkg: &str) -> Result<String> {
     let p = match pattern.strip_prefix("//") {
         Some(rest) => rest.to_string(),
+        None if pattern.starts_with('/') => bail!("`{pattern}` is an absolute path; use `//` for the workspace root"),
         None => label::join(pkg, pattern),
     };
     let dir_all = p.ends_with('/');
-    // Normalize only the literal part; globs never contain `..`.
-    let p = if has_glob(&p) { p.trim_end_matches('/').to_string() } else { label::normalize(&p)? };
+    // Globs too, so a pattern can't reach outside the workspace.
+    let p = label::normalize(&p)?;
     Ok(if dir_all && !p.is_empty() { format!("{p}/**") } else { p })
 }
 
@@ -315,6 +316,9 @@ mod tests {
         assert_eq!(to_workspace_pattern("gen/", "svc").unwrap(), "svc/gen/**");
         assert_eq!(to_workspace_pattern("../shared/x.h", "svc/a").unwrap(), "svc/shared/x.h");
         assert_eq!(to_workspace_pattern("Cargo.toml", "").unwrap(), "Cargo.toml");
+        assert_eq!(to_workspace_pattern("../lib/*.h", "svc/a").unwrap(), "svc/lib/*.h");
+        assert!(to_workspace_pattern("../*.o", "").is_err());
+        assert!(to_workspace_pattern("/etc/*.conf", "svc").is_err());
     }
 
     #[test]
