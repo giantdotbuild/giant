@@ -171,6 +171,10 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
     }
     let owner = |f: &str| pkgs.iter().filter(|p| label::is_under(f, p)).max_by_key(|p| p.len()).cloned();
     let owners: Vec<Option<String>> = changed.iter().map(|f| owner(f)).collect();
+    // A changed `[workspace] inputs` file changes the key of every cached task.
+    let (ws_inputs, _, _) = crate::job::split_inputs(&ws.settings.inputs, "")?;
+    let ws_globs = Globs::new(&ws_inputs, &[])?;
+    let ws_changed = changed.iter().any(|f| ws_globs.is_match(f));
 
     let plan = Plan::build(ws, &requests(&all_labels(ws)?))?;
     let mut hit = vec![false; plan.nodes.len()];
@@ -180,7 +184,7 @@ pub fn affected_by(ws: &Workspace, changed: &[String], names: &[String]) -> Resu
             Some(inputs) => {
                 let (inc, exc, _) = crate::job::split_inputs(inputs, &n.label.pkg)?;
                 let globs = Globs::new(&inc, &exc)?;
-                changed.iter().any(|f| *f == toml || globs.is_match(f))
+                ws_changed || changed.iter().any(|f| *f == toml || globs.is_match(f))
             }
             None => owners.iter().any(|o| o.as_deref() == Some(n.label.pkg.as_str())),
         };
@@ -218,7 +222,7 @@ mod tests {
 
     fn repo() -> (tempfile::TempDir, Workspace) {
         ws(&[
-            ("giant.toml", "[workspace]\n[task]\nlint = 'x'\n"),
+            ("giant.toml", "[workspace]\ninputs = ['tool.lock']\n[task]\nlint = 'x'\n"),
             (
                 "libs/auth/giant.toml",
                 "[task.build]\nrun='b'\ninputs=['src/**']\noutputs=['out']\n[task.test]\nrun='t'\ndeps=[':build']\n",
@@ -255,6 +259,7 @@ mod tests {
         assert_eq!(a(&["libs/auth/README.md"]), ["libs/auth:test"]);
         assert_eq!(a(&["svc/web/index.html"]), ["svc/web:test"]);
         assert_eq!(a(&["README.md"]), ["lint"]);
+        assert_eq!(a(&["tool.lock"]), ["lint", "libs/auth:build", "libs/auth:test", "svc/api:build"]);
         assert_eq!(a(&["giant.toml"]).len(), 6);
         assert_eq!(a(&["libs/auth/giant.toml"]), ["libs/auth:build", "libs/auth:test", "svc/api:build"]);
     }

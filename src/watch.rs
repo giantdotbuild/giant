@@ -28,7 +28,7 @@ pub fn patterns(jobs: &[Job]) -> Patterns {
     for j in jobs {
         match &j.cache {
             Some(spec) => {
-                include.extend(spec.inputs.iter().cloned());
+                include.extend(spec.inputs.iter().chain(&spec.workspace).cloned());
                 exclude.extend(spec.outputs.iter().cloned());
             }
             None => include.push(if j.label.pkg.is_empty() { "**".into() } else { format!("{}/**", j.label.pkg) }),
