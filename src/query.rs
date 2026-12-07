@@ -134,13 +134,15 @@ fn tree(
 
 /// Files changed between `since` and the working copy, workspace-relative.
 fn changed_files(root: &Path, since: &str) -> Result<Vec<String>> {
-    let jj = root.ancestors().any(|d| d.join(".jj").is_dir());
-    let lines = if jj {
+    let in_repo = |vcs: &str| root.ancestors().any(|d| d.join(vcs).exists());
+    let lines = if in_repo(".jj") {
         run_lines(root, "jj", &["diff", "--name-only", "--from", since, "--to", "@"])?
-    } else {
+    } else if in_repo(".git") {
         let mut v = run_lines(root, "git", &["diff", "--name-only", "--relative", since])?;
         v.extend(run_lines(root, "git", &["ls-files", "--others", "--exclude-standard"])?);
         v
+    } else {
+        anyhow::bail!("`affected` needs a jj or git repository to find changed files");
     };
     Ok(lines.iter().filter(|l| !l.is_empty()).filter_map(|l| label::normalize(l).ok()).collect())
 }

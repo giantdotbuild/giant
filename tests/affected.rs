@@ -75,3 +75,19 @@ fn jj_changes() {
     write(root, "app/main.rs", "");
     assert_eq!(affected(root, &["--since", "@-"]), ["//app:build", "//app:test"]);
 }
+
+#[test]
+fn outside_a_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("giant.toml"), "[workspace]\n[task]\nt = 'true'\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_giant"))
+        .args(["affected", "--since", "main"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "error: `affected` needs a jj or git repository to find changed files\n"
+    );
+}
