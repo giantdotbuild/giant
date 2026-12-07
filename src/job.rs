@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::args;
@@ -116,13 +116,10 @@ impl Job {
                 let p = &node.label.pkg;
                 // `outputs = ["target/{{profile}}/app"]`: arguments work in paths too.
                 let sub = |list: &[String]| -> Result<Vec<String>> {
-                    list.iter().map(|s| args::substitute(s, &bound, &raw, false)).collect()
+                    list.iter().map(|s| args::substitute(s, &bound, &[], false)).collect()
                 };
                 let (inputs, excludes, env_inputs) = split_inputs(&sub(inputs)?, p)?;
-                let (workspace, ws_excludes, ws_env) = split_inputs(&ws.settings.inputs, "")?;
-                if !ws_excludes.is_empty() {
-                    bail!("`[workspace] inputs` can't exclude files with `!`");
-                }
+                let (workspace, _, ws_env) = split_inputs(&ws.settings.inputs, "")?;
                 let mut spec = CacheSpec {
                     inputs,
                     excludes,

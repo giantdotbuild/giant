@@ -193,6 +193,9 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Config> {
         let cfg: Config = toml::from_str(text).map_err(|e| anyhow::anyhow!("{}", e.to_string().trim_end()))?;
+        if cfg.workspace.iter().flat_map(|w| &w.inputs).any(|i| i.starts_with('!')) {
+            bail!("`[workspace] inputs` can't exclude files with `!`");
+        }
         for (name, entry) in &cfg.task {
             if name.contains([':', '/']) || name.contains(char::is_whitespace) {
                 bail!("invalid task name `{name}`: no `:`, `/` or spaces");
@@ -247,6 +250,11 @@ mod tests {
     fn unknown_field_without_rule_is_error() {
         let err = Config::parse("[task.a]\nrun = 'x'\nimputs = []\n").unwrap_err();
         assert!(format!("{err:#}").contains("imputs"), "{err:#}");
+    }
+
+    #[test]
+    fn workspace_inputs_cant_exclude() {
+        assert!(Config::parse("[workspace]\ninputs = ['!a']\n").is_err());
     }
 
     #[test]
