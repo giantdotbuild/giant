@@ -138,6 +138,9 @@ enum CacheCmd {
         /// Evict entries unused for this long, e.g. `30d`, `12h`
         #[arg(long, value_parser = parse_age, default_value = "30d")]
         max_age: std::time::Duration,
+        /// Trim this directory instead of the workspace's cache, e.g. a cache server's
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
     /// Print the cache directory
     Dir,
@@ -244,6 +247,9 @@ pub fn main() -> Result<i32> {
             let tokens = crate::serve::Tokens { write: token.clone(), read: read_token.clone() };
             crate::serve::serve(addr, dir, tokens)?;
             return Ok(0);
+        }
+        Some(Cmd::Cache { cmd: CacheCmd::Gc { max_size, max_age, dir: Some(dir) } }) => {
+            return gc(&crate::cache::Store::open(dir.clone(), None, false), *max_size, *max_age);
         }
         Some(Cmd::Watch { tasks }) => return watch(&cli, &cwd, tasks),
         _ => {}
@@ -592,11 +598,14 @@ fn cache_cmd(ws: &Workspace, cmd: &CacheCmd) -> Result<i32> {
             let _ = std::fs::remove_dir_all(ws.state_dir().join("runs"));
             println!("freed {:.1} MiB", mib(freed));
         }
-        CacheCmd::Gc { max_size, max_age } => {
-            let s = store.gc(*max_size, Some(*max_age))?;
-            println!("removed {} actions and {} blobs, freed {:.1} MiB", s.actions, s.blobs, mib(s.freed));
-        }
+        CacheCmd::Gc { max_size, max_age, .. } => return gc(&store, *max_size, *max_age),
     }
+    Ok(0)
+}
+
+fn gc(store: &crate::cache::Store, max_size: Option<u64>, max_age: std::time::Duration) -> Result<i32> {
+    let s = store.gc(max_size, Some(max_age))?;
+    println!("removed {} actions and {} blobs, freed {:.1} MiB", s.actions, s.blobs, mib(s.freed));
     Ok(0)
 }
 

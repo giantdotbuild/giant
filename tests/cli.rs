@@ -643,3 +643,13 @@ fn tasks_get_a_jobserver() {
     let p = Project::new(&[("giant.toml", "[task.bad]\nrun = 'true'\ncpus = 0\n")]);
     assert!(p.run(&["bad"]).stderr.contains("positive number"));
 }
+
+#[test]
+fn gc_a_directory_outside_a_workspace() {
+    let a = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    a.run(&["count"]).ok();
+    let elsewhere = Project::new(&[]);
+    let dir = a.cache.to_str().unwrap();
+    let out = elsewhere.run(&["cache", "gc", "--dir", dir, "--max-size", "0"]).ok();
+    assert!(out.stdout.starts_with("removed 2 actions"), "{}", out.all());
+}

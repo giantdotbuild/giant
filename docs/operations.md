@@ -25,8 +25,9 @@ giant cache clean                  # delete it all
 ```
 
 `gc` keeps file contents written in the last hour, so it's fine to run while builds are going.
-The cache commands run from inside a workspace (they read `[workspace.cache]`). On a CI runner
-with a persistent disk, a daily `giant cache gc --max-size 20G` in a checkout keeps it tidy.
+The cache commands work on the cache of the workspace you're in, or on any directory with
+`--dir`. On a CI runner with a persistent disk, a daily `giant cache gc --max-size 20G` keeps it
+tidy.
 
 ## A shared cache
 
@@ -61,9 +62,9 @@ How it behaves:
   result is honest, so anyone with the write token can put bad results in the cache. Keep that
   one in CI, and keep the server off the public internet.
 
-The built-in server stores plain files and doesn't evict anything yet. Until it does, something
-like `find /var/cache/giant -type f -mtime +30 -delete` in a cron job works: a missing file is
-just a cache miss. Any other HTTP server that supports `GET` and `PUT` works too, e.g. nginx
+The built-in server stores plain files and doesn't evict anything itself. Trim it with a daily
+`giant cache gc --dir /var/cache/giant --max-size 100G` (it works outside a workspace). The
+server records when entries were last read, so that drops the least recently used. Any other HTTP server that supports `GET` and `PUT` works too, e.g. nginx
 with WebDAV, or an S3-compatible bucket behind a small proxy.
 
 ## CI

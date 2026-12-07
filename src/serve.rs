@@ -8,6 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 
@@ -104,7 +105,12 @@ fn handle(stream: TcpStream, dir: &Path, tokens: &Tokens) -> Result<()> {
     let file = dir.join(&req.path);
     match req.method.as_str() {
         "GET" | "HEAD" => match std::fs::read(&file) {
-            Ok(bytes) if req.method == "GET" => respond(&stream, "200 OK", &bytes),
+            Ok(bytes) if req.method == "GET" => {
+                // The mtime records the last use, for `giant cache gc --dir`.
+                let _ =
+                    std::fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(SystemTime::now()));
+                respond(&stream, "200 OK", &bytes)
+            }
             Ok(_) => respond(&stream, "200 OK", b""),
             Err(_) => respond(&stream, "404 Not Found", b""),
         },
