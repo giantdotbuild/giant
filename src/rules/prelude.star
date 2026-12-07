@@ -197,20 +197,30 @@ def discover_go(ctx):
         _add(found, dir, "test", {"description": "Run the Go tests", "run": [["go", "test", "./..."]]})
     return found
 
-def discover_node(ctx):
-    """A task per package.json script, run with the package manager in use."""
-    runner = "npm run"
-    for lock, tool in [("pnpm-lock.yaml", "pnpm run"), ("yarn.lock", "yarn"), ("bun.lock", "bun run"), ("bun.lockb", "bun run")]:
-        if ctx.exists(lock):
-            runner = tool
+_NODE_LOCKS = [("pnpm-lock.yaml", "pnpm run"), ("yarn.lock", "yarn"), ("bun.lock", "bun run"), ("bun.lockb", "bun run"), ("package-lock.json", "npm run")]
+
+def _node_runner(ctx, dir):
+    """The runner for the lock file nearest to `dir`, looking up to the root."""
+    for _ in range(len(dir.split("/")) + 1):
+        for lock, tool in _NODE_LOCKS:
+            if ctx.exists(dir + "/" + lock if dir else lock):
+                return tool
+        if not dir:
             break
+        dir = _parent(dir)
+    return "npm run"
+
+def discover_node(ctx):
+    """A task per package.json script, run with the package manager whose lock file is nearest."""
     found = {}
     for path in ctx.glob(["**/package.json"], exclude = ["**/node_modules/**"]):
+        dir = _parent(path)
+        runner = _node_runner(ctx, dir)
         scripts = json.decode(ctx.read(path)).get("scripts") or {}
         for script in scripts:
             name = script.replace(":", "-")
             if not (" " in name or "/" in name or "#" in name):
-                _add(found, _parent(path), name, runner + " " + script)
+                _add(found, dir, name, runner + " " + script)
     return found
 
 def _copy_sources(dockerfile):

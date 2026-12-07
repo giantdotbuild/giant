@@ -367,6 +367,23 @@ fn init_adds_discovered_tasks_and_keeps_existing() {
 }
 
 #[test]
+fn node_scripts_use_the_nearest_lock_file() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("yarn.lock", ""),
+        ("web/package.json", r#"{"scripts": {"dev": "vite"}}"#),
+        ("web/bun.lock", ""),
+        ("apps/admin/package.json", r#"{"scripts": {"dev": "vite"}}"#),
+        ("apps/legacy/package.json", r#"{"scripts": {"dev": "vite"}}"#),
+        ("apps/legacy/package-lock.json", "{}"),
+    ]);
+    p.run(&["init"]).ok();
+    assert!(p.read("web/giant.toml").contains("dev = \"bun run dev\""), "{}", p.read("web/giant.toml"));
+    assert!(p.read("apps/admin/giant.toml").contains("dev = \"yarn dev\""), "{}", p.read("apps/admin/giant.toml"));
+    assert!(p.read("apps/legacy/giant.toml").contains("dev = \"npm run dev\""));
+}
+
+#[test]
 fn init_discovers_go_binaries() {
     let p = Project::new(&[
         ("go.mod", "module example.com/m\n"),
