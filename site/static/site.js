@@ -1,4 +1,4 @@
-// Code blocks get a file-name header (from ```toml,name=giant.toml) and a copy
+// Tables get a box. Code blocks get a file-name header (from ```toml,name=giant.toml) and a copy
 // button; `console` blocks are styled as a terminal. Then docs search.
 const copyIcon =
   '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg>';
@@ -15,6 +15,14 @@ function copyButton(label, text) {
     setTimeout(() => delete b.dataset.copied, 1200);
   });
   return b;
+}
+
+// Tables scroll sideways in a bordered box instead of squeezing their columns.
+for (const table of document.querySelectorAll(".prose table")) {
+  const box = document.createElement("div");
+  box.className = "table";
+  table.before(box);
+  box.append(table);
 }
 
 for (const pre of document.querySelectorAll(".prose pre")) {
