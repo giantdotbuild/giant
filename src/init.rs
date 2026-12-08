@@ -207,6 +207,13 @@ pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
             }
         }
     }
+    // `giant test` at the root runs every package's tests, whatever found them.
+    for (name, description) in [("test", "Run every package's tests"), ("lint", "Lint every package")] {
+        if found.iter().any(|(pkg, tasks)| !pkg.is_empty() && tasks.contains_key(name)) {
+            let entry = serde_json::json!({ "description": description, "deps": [format!("//...:{name}")] });
+            found.entry(String::new()).or_default().entry(name.into()).or_insert(entry);
+        }
+    }
     // Work out every file first, so a bad one leaves nothing half-written.
     let mut writes = Vec::new();
     for (pkg, tasks) in found {

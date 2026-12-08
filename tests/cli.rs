@@ -1787,3 +1787,27 @@ fn meson_builds_put_sccache_in_front_of_the_compilers_giant_was_given() {
     // Without giant's sccache server, the compilers are left alone.
     assert!(run(None).contains("CC=gcc CC_FOR_BUILD=gcc CXX=unset"));
 }
+
+#[test]
+fn init_adds_a_root_test_running_every_package_s() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("pnpm-lock.yaml", ""),
+        ("web/package.json", r#"{"scripts": {"test": "vitest"}}"#),
+        ("native/CMakeLists.txt", "project(n C)\nenable_testing()\n"),
+    ]);
+    p.run(&["init", "node", "cmake"]).ok();
+    let root = p.read("giant.toml");
+    assert!(root.contains("[task.test]") && root.contains("deps = [\"//...:test\"]"), "{root}");
+    assert!(root.contains("Run every package's tests") && !root.contains("[task.lint]"), "{root}");
+
+    // A root with a test of its own keeps it.
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("CMakeLists.txt", "project(r C)\ninclude(CTest)\n"),
+        ("pnpm-lock.yaml", ""),
+        ("web/package.json", r#"{"scripts": {"test": "vitest"}}"#),
+    ]);
+    p.run(&["init", "node", "cmake"]).ok();
+    assert!(p.read("giant.toml").contains("ctest"), "{}", p.read("giant.toml"));
+}
