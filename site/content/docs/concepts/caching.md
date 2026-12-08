@@ -100,6 +100,33 @@ the task would never run again. `$GIANT_KEY`, the task's cache key, is the easy 
 for the check and for `run`, and it's the same on every machine for the same inputs. The check's
 output is discarded, and `-f` skips it.
 
+## Batches
+
+Some tools are much faster run once over several packages than once per package: a shared build
+directory, one startup, one compile of what the packages share. With `batch`, tasks that miss the
+cache at the same time run as one command, and each task is still cached on its own:
+
+```toml,name=svc/api/giant.toml
+[task.test]
+run = "go test ./svc/api/..."
+dir = "//"
+inputs = ["**/*.go"]
+batch = { group = "go-test", run = ["go", "test"], each = ["./svc/api/..."] }
+```
+
+If `svc/api` and `svc/auth` both miss, giant runs `go test ./svc/api/... ./svc/auth/...` once. If
+only one misses, it runs that task's own `run`. A batch takes the tasks whose cache check is done
+when it starts; it doesn't wait for more.
+
+Tasks batch together when they have the same `group`, `run`, directory and environment. The batch
+runs in the first task's directory without `$GIANT_KEY`, and `giant log` shows its output for each
+of them. When the batch fails, giant runs each task alone to find out which ones failed, and
+caches the ones that pass.
+
+A task's result counts as the same whether it ran alone or in a batch, so the tool has to give the
+same answer either way. With cargo that's nearly true: crates built together can enable more
+features of a shared dependency than one crate alone.
+
 ## The catch
 
 There's no sandbox. The cache is only as good as `inputs`, so a task that reads a file it doesn't

@@ -25,7 +25,7 @@ use starlark::values::Value;
 use starlark::values::list::UnpackList;
 
 use crate::cache::{ActionResult, Store};
-use crate::config::{Run, TaskConfig};
+use crate::config::{Batch, Run, TaskConfig};
 use crate::files::{self, Globs, Hasher};
 use crate::label::Label;
 use crate::relpath::RelPath;
@@ -96,6 +96,7 @@ pub struct RuleTask {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub dir: Option<String>,
+    pub batch: Option<Batch>,
 }
 
 /// Discoverers that `giant init` runs when none are named.
@@ -609,6 +610,7 @@ fn merge(cfg: &TaskConfig, rule: RuleTask) -> TaskConfig {
         out.outputs = rule.outputs;
     }
     out.depfile = out.depfile.or(rule.depfile);
+    out.batch = out.batch.or(rule.batch);
     out.dir = out.dir.or(rule.dir);
     out.deps = rule.deps.into_iter().chain(out.deps).collect();
     out.env = rule.env.into_iter().chain(out.env).collect();

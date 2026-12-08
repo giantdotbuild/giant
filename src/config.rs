@@ -122,6 +122,9 @@ pub struct TaskConfig {
     pub interactive: bool,
     /// How many of the `-j` slots the task takes.
     pub cpus: Option<Cpus>,
+    /// Run together with other tasks of the same group that miss the cache at
+    /// the same time, as one command.
+    pub batch: Option<Batch>,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -131,6 +134,18 @@ pub struct TaskConfig {
     /// Free-form attributes passed to the rule.
     #[serde(flatten)]
     pub attrs: BTreeMap<String, toml::Value>,
+}
+
+/// `batch = { group = "cargo-test", run = ["cargo", "test"], each = ["-p", "api"] }`:
+/// the batch runs `run`, then every member's `each`, then `after`.
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    pub group: String,
+    pub run: Vec<String>,
+    pub each: Vec<String>,
+    #[serde(default)]
+    pub after: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -233,6 +248,14 @@ impl Config {
                 if t.exists.is_some() && (t.inputs.is_none() || !t.outputs.is_empty()) && t.rule.is_none() {
                     bail!("task `{name}`: `exists` needs `inputs` and no `outputs`");
                 }
+                if let Some(b) = &t.batch {
+                    if t.inputs.is_none() && t.rule.is_none() {
+                        bail!("task `{name}`: `batch` needs `inputs`, since each task is cached on its own");
+                    }
+                    if b.group.is_empty() || b.run.is_empty() {
+                        bail!("task `{name}`: `batch` needs a `group` and a `run`");
+                    }
+                }
             }
         }
         Ok(cfg)
@@ -308,6 +331,21 @@ mod tests {
         assert!(Config::parse("[task.a]\nrun = 'x'\nexists = 'y'\n").is_err());
         assert!(Config::parse("[task.a]\nrun = 'x'\nexists = 'y'\ninputs = []\noutputs = ['o']\n").is_err());
         assert!(Config::parse("[task.a]\nrun = 'x'\nexists = 'y'\ninputs = []\n").is_ok());
+    }
+
+    #[test]
+    fn batch_needs_inputs_a_group_and_a_run() {
+        let b = "batch = { group = 'g', run = ['t'], each = ['a'] }";
+        assert!(Config::parse(&format!("[task.a]\nrun = 'x'\n{b}\n")).is_err());
+        assert!(Config::parse(&format!("[task.a]\nrun = 'x'\ninputs = []\n{b}\n")).is_ok());
+        assert!(
+            Config::parse("[task.a]\nrun = 'x'\ninputs = []\nbatch = { group = '', run = ['t'], each = [] }\n")
+                .is_err()
+        );
+        assert!(
+            Config::parse("[task.a]\nrun = 'x'\ninputs = []\nbatch = { group = 'g', run = [], each = [] }\n").is_err()
+        );
+        assert!(Config::parse("[task.a]\nrun = 'x'\ninputs = []\nbatch = { group = 'g', run = ['t'] }\n").is_err());
     }
 
     #[test]

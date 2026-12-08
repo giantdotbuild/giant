@@ -37,6 +37,18 @@ pub struct Job {
     pub interactive: bool,
     /// Slots it takes from `-j`; `usize::MAX` for all of them.
     pub cpus: usize,
+    pub batch: Option<BatchSpec>,
+}
+
+/// How a task joins a batch, arguments filled in.
+#[derive(Debug, Clone)]
+pub struct BatchSpec {
+    /// Tasks batch when their keys match: same group, base command, directory
+    /// and environment.
+    pub key: String,
+    pub run: Vec<String>,
+    pub each: Vec<String>,
+    pub after: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,7 +103,8 @@ impl Job {
         // `cargo test my_test`: extra words go on the end of the last command,
         // unless the script already uses positional parameters.
         let uses_positional = |s: &Step| matches!(s, Step::Shell(s) if args::uses_positional(s));
-        if params.is_empty() && !node.args.is_empty() && !steps.iter().any(uses_positional) {
+        let extra_words = params.is_empty() && !node.args.is_empty();
+        if extra_words && !steps.iter().any(uses_positional) {
             match steps.last_mut() {
                 Some(Step::Shell(last)) => {
                     last.push(' ');
@@ -150,6 +163,22 @@ impl Job {
             }
         };
 
+        // Extra words only go on the task's own command, so such a run doesn't batch.
+        let batch = match &t.batch {
+            Some(b) if cache.is_some() && !t.interactive && !extra_words => {
+                let run = args::substitute_list(&b.run, &bound, &raw)?;
+                let each = args::substitute_list(&b.each, &bound, &raw)?;
+                let after = args::substitute_list(&b.after, &bound, &raw)?;
+                let shared: BTreeMap<_, _> = env
+                    .iter()
+                    .filter(|(k, _)| !matches!(k.as_str(), "GIANT_PACKAGE" | "GIANT_PACKAGE_DIR" | "GIANT_TASK"))
+                    .collect();
+                let key = serde_json::to_string(&(&b.group, &run, &after, &cwd, shared))?;
+                Some(BatchSpec { key, run, each, after })
+            }
+            _ => None,
+        };
+
         Ok(Job {
             label: node.label.clone(),
             steps,
@@ -167,6 +196,7 @@ impl Job {
                 Some(Cpus::Count(n)) => n,
                 Some(Cpus::All) => usize::MAX,
             },
+            batch,
         })
     }
 

@@ -1226,3 +1226,59 @@ fn init_says_which_tool_is_missing() {
     assert!(!out.stderr.contains("Traceback"), "{}", out.all());
     assert!(out.stdout.contains("added //:image"), "{}", out.all());
 }
+
+#[test]
+fn misses_that_share_a_batch_run_as_one_command() {
+    // `t.sh` records its arguments and fails for any name listed in `bad`.
+    let pkg = |name: &str| {
+        format!(
+            "[task.test]\ndir = '//'\nrun = [['sh', 't.sh', 'solo', '{name}']]\ninputs = ['src/**']\n\
+             batch = {{ group = 't', run = ['sh', 't.sh'], each = ['{name}'], after = ['end'] }}\n"
+        )
+    };
+    let script = "echo \"$*\" >> calls\nfor x in \"$@\"; do grep -qx \"$x\" bad && { echo \"$x failed\"; exit 1; }; done\necho ok\n";
+    let p = Project::new(&[
+        ("giant.toml", ""),
+        ("t.sh", script),
+        ("bad", ""),
+        ("a/giant.toml", &pkg("a")),
+        ("b/giant.toml", &pkg("b")),
+        ("c/giant.toml", &pkg("c")),
+        ("a/src/x", "1"),
+        ("b/src/x", "1"),
+        ("c/src/x", "1"),
+    ]);
+    let calls = || {
+        let c = p.read("calls");
+        fs::remove_file(p.root().join("calls")).unwrap();
+        c
+    };
+    let out = p.run(&["//...:test"]).ok();
+    assert_eq!(calls(), "a b c end\n");
+    assert_eq!(out.stdout.matches("ok").count(), 1, "one command for all three");
+    assert_eq!(p.run(&["log", "//c:test"]).ok().stdout, "ok\n");
+    // Each task is cached under its own key.
+    let out = p.run(&["//...:test"]).ok();
+    assert!(!p.root().join("calls").exists(), "{}", out.all());
+    // Two misses batch, the hit stays a hit.
+    p.write("a/src/x", "2");
+    p.write("c/src/x", "2");
+    p.run(&["//...:test"]).ok();
+    assert_eq!(calls(), "a c end\n");
+    // A batch of one runs the task's own command.
+    p.write("b/src/x", "2");
+    p.run(&["//...:test"]).ok();
+    assert_eq!(calls(), "solo b\n");
+    // A failed batch reruns its tasks alone to find which ones failed. The
+    // others pass and are cached.
+    p.write("bad", "b\n");
+    for t in ["a", "b", "c"] {
+        p.write(&format!("{t}/src/x"), "3");
+    }
+    let out = p.run(&["//...:test"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert_eq!(calls(), "a b c end\nsolo a\nsolo b\nsolo c\n");
+    p.write("bad", "");
+    p.run(&["//...:test"]).ok();
+    assert_eq!(calls(), "solo b\n");
+}

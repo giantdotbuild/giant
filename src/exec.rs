@@ -7,13 +7,13 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::cache::{self, ActionResult, OutputFile, Store};
 use crate::config::Step;
 use crate::events::{Bus, Event, Status};
 use crate::files::{self, Globs, Hasher};
-use crate::job::{Job, LastRun};
+use crate::job::{BatchSpec, Job, KeyParts, LastRun};
 use crate::plan::Plan;
 use crate::relpath::RelPath;
 use crate::signals::{self, interrupted};
@@ -53,9 +53,13 @@ struct Outcome {
     digest: Option<String>,
 }
 
+type Finished = Result<Outcome, Option<i32>>;
+
 enum Msg {
     /// A task finished; a failure carries its exit code.
-    Done(usize, Result<Outcome, Option<i32>>),
+    Done(usize, Finished),
+    /// A batched task missed the cache and waits for the rest of its group.
+    Missed(Box<Member>),
     Token(jobserver::Acquired),
 }
 
@@ -63,6 +67,26 @@ enum State {
     Pending,
     Running,
     Done { ok: bool, digest: Option<String> },
+}
+
+/// What a cache miss leaves for storing the result once the task has run.
+struct Miss {
+    parts: KeyParts,
+    key: String,
+}
+
+/// A task waiting for its batch to run.
+struct Member {
+    i: usize,
+    job: Job,
+    miss: Miss,
+    started: Instant,
+}
+
+impl Member {
+    fn batch(&self) -> &BatchSpec {
+        self.job.batch.as_ref().expect("only batched tasks wait for a batch")
+    }
 }
 
 /// Run the plan. Returns the process exit code: 0, or the first failing
@@ -98,9 +122,33 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
     let mut aborted = false;
     let (mut ran, mut cached, mut failed) = (0, 0, 0);
     let mut exit_code = 0;
+    // The batch of each task whose cache check is in flight, and the misses
+    // waiting per batch. A batch runs once none of its checks are in flight.
+    let mut checking: Vec<Option<String>> = vec![None; n];
+    let mut batches: BTreeMap<String, Vec<Member>> = BTreeMap::new();
 
     loop {
         let mut waiting = false;
+        // A batch's tasks have started, so it runs even after a failure.
+        let complete: Vec<String> =
+            batches.keys().filter(|k| !checking.iter().flatten().any(|c| c == *k)).cloned().collect();
+        for key in complete {
+            let need = batches[&key].iter().map(|m| m.job.cpus).max().unwrap_or(1).min(opts.jobs.max(1));
+            let Some(held) = take_tokens(&mut tokens, &mut requested, &helper, need) else {
+                waiting = true;
+                break;
+            };
+            let mut members = batches.remove(&key).expect("listed above");
+            members.sort_by_key(|m| m.i);
+            let (tx, ctx) = (tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let results = run_batch(&ctx, members);
+                drop(held);
+                for (i, r) in results {
+                    let _ = tx.send(Msg::Done(i, r));
+                }
+            });
+        }
         if !interrupted() && (!aborted || opts.keep_going) {
             for i in 0..n {
                 if interactive_running {
@@ -118,24 +166,20 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                     jobs[i] = Some(job);
                     break;
                 }
-                let need = if job.steps.is_empty() { 0 } else { job.cpus.min(opts.jobs.max(1)) };
+                // A batched task's cache check needs no tokens; its batch takes them.
+                let batch = job.batch.as_ref().map(|b| b.key.clone());
+                let need = if job.steps.is_empty() || batch.is_some() { 0 } else { job.cpus.min(opts.jobs.max(1)) };
                 // Once a task waits for tokens, later tasks can't take them
                 // (it would starve), but ones needing none still start.
                 if waiting && need > 0 {
                     jobs[i] = Some(job);
                     continue;
                 }
-                if tokens.len() < need {
-                    let missing = need - tokens.len();
-                    for _ in requested..missing {
-                        helper.request_token();
-                    }
-                    requested = requested.max(missing);
+                let Some(held) = take_tokens(&mut tokens, &mut requested, &helper, need) else {
                     jobs[i] = Some(job);
                     waiting = true;
                     continue;
-                }
-                let held: Vec<_> = tokens.drain(..need).collect();
+                };
                 let deps: BTreeMap<String, String> = node
                     .deps
                     .iter()
@@ -150,6 +194,13 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                 state[i] = State::Running;
                 running += 1;
                 let (tx, ctx) = (tx.clone(), ctx.clone());
+                if batch.is_some() {
+                    checking[i] = batch;
+                    std::thread::spawn(move || {
+                        let _ = tx.send(check_member(&ctx, i, job, deps));
+                    });
+                    continue;
+                }
                 std::thread::spawn(move || {
                     let r = execute(&ctx, &job, deps, io);
                     drop(held);
@@ -177,7 +228,15 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                 tokens.push(t);
                 continue;
             }
-            Msg::Done(i, result) => (i, result),
+            Msg::Missed(m) => {
+                let key = checking[m.i].take().expect("a batched task was being checked");
+                batches.entry(key).or_default().push(*m);
+                continue;
+            }
+            Msg::Done(i, result) => {
+                checking[i] = None;
+                (i, result)
+            }
         };
         running -= 1;
         interactive_running = false;
@@ -235,21 +294,39 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
     }
 }
 
-fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Result<Outcome, Option<i32>> {
-    let task = job.label.to_string();
-    let start = Instant::now();
+fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Finished {
     if job.steps.is_empty() {
         // A pure grouping task: nothing to run, nothing to report.
         return Ok(Outcome { status: Status::Ok, digest: None });
     }
     let attached = matches!(io, Io::Inherit);
-    ctx.bus.emit(Event::TaskStarted { task: task.clone(), cacheable: job.cache.is_some(), attached });
+    let started = start(ctx, job, attached);
     let log = Mutex::new(Vec::new());
-    let result = if job.cache.is_some() {
-        execute_cached(ctx, job, deps, io, &log)
-    } else {
-        run_steps(ctx, job, io, Some(&log), None).map(|()| (Status::Ok, None))
+    let result = match &job.cache {
+        Some(_) => check(ctx, job, deps).and_then(|c| match c {
+            Check::Done(status, digest) => Ok((status, Some(digest))),
+            Check::Miss(miss) => run_alone(ctx, job, io, &log, *miss),
+        }),
+        None => run_steps(ctx, job, io, Some(&log), None).map(|()| (Status::Ok, None)),
     };
+    finish(ctx, job, started, attached, &log.into_inner().unwrap(), result)
+}
+
+fn start(ctx: &Ctx, job: &Job, attached: bool) -> Instant {
+    ctx.bus.emit(Event::TaskStarted { task: job.label.to_string(), cacheable: job.cache.is_some(), attached });
+    Instant::now()
+}
+
+/// Report how a task ended, and keep its output for `giant log`.
+fn finish(
+    ctx: &Ctx,
+    job: &Job,
+    started: Instant,
+    attached: bool,
+    log: &[u8],
+    result: Result<(Status, Option<String>)>,
+) -> Finished {
+    let task = job.label.to_string();
     // Keep the output of a run that got to its commands; after a cache hit, or a
     // run on the terminal, an older one would be stale. Best effort: a log that
     // can't be kept mustn't fail the task.
@@ -257,11 +334,11 @@ fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Resu
     let hit = matches!(result, Ok((Status::Cached | Status::Fresh | Status::Exists, _)));
     let path = crate::job::log_path(&ctx.state_dir, &job.label);
     if ran && !attached {
-        let _ = files::write_atomic(&path, &log.into_inner().unwrap());
+        let _ = files::write_atomic(&path, log);
     } else if ran || hit {
         let _ = std::fs::remove_file(&path);
     }
-    let duration_ms = start.elapsed().as_millis() as u64;
+    let duration_ms = started.elapsed().as_millis() as u64;
     match result {
         Ok((status, digest)) => {
             ctx.bus.emit(Event::TaskFinished { task, status, exit_code: Some(0), duration_ms, error: None });
@@ -279,7 +356,7 @@ fn execute(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>, io: Io) -> Resu
 }
 
 /// Tag for "the command exited non-zero", as opposed to an internal error.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct StepFailed(Option<i32>);
 impl std::fmt::Display for StepFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -291,13 +368,14 @@ impl std::fmt::Display for StepFailed {
 }
 impl std::error::Error for StepFailed {}
 
-fn execute_cached(
-    ctx: &Ctx,
-    job: &Job,
-    deps: BTreeMap<String, String>,
-    io: Io,
-    log: &Mutex<Vec<u8>>,
-) -> Result<(Status, Option<String>)> {
+enum Check {
+    /// Nothing to run: a cache hit, or a result the `exists` check found.
+    Done(Status, String),
+    Miss(Box<Miss>),
+}
+
+/// Look the task up in the cache, restoring its outputs on a hit.
+fn check(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>) -> Result<Check> {
     let task = job.label.to_string();
     let spec = job.cache.as_ref().expect("checked by caller");
     let parts = job.key_parts(&ctx.hasher, deps)?;
@@ -320,7 +398,7 @@ fn execute_cached(
                     .save(&ctx.state_dir, &job.label)?;
             }
             let fresh = restored == 0 && last.is_some_and(|l| l.output_digest == digest);
-            return Ok((if fresh { Status::Fresh } else { Status::Cached }, Some(digest)));
+            return Ok(Check::Done(if fresh { Status::Fresh } else { Status::Cached }, digest));
         }
     }
 
@@ -332,25 +410,33 @@ fn execute_cached(
             if d.is_empty() { vec!["not in cache".to_string()] } else { d }
         }
     };
-    ctx.bus.emit(Event::CacheMiss { task: task.clone(), key: key.clone(), reasons });
+    ctx.bus.emit(Event::CacheMiss { task, key: key.clone(), reasons });
 
-    // Found elsewhere counts as a run that produced nothing, so it's stored like one.
-    let found = match &spec.exists {
-        Some(check) if !ctx.force => exists(job, check, &key)?,
-        _ => false,
-    };
-    let start = Instant::now();
-    if !found {
-        run_steps(ctx, job, io, Some(log), Some(&key))?;
+    let miss = Miss { parts, key };
+    match &spec.exists {
+        // Found elsewhere counts as a run that produced nothing, so it's stored like one.
+        Some(check) if !ctx.force && exists(job, check, &miss.key)? => {
+            Ok(Check::Done(Status::Exists, store(ctx, job, miss, &[], 0)?))
+        }
+        _ => Ok(Check::Miss(Box::new(miss))),
     }
-    let duration_ms = start.elapsed().as_millis() as u64;
+}
 
+/// Run a task that missed the cache with its own command, and store the result.
+fn run_alone(ctx: &Ctx, job: &Job, io: Io, log: &Mutex<Vec<u8>>, miss: Miss) -> Result<(Status, Option<String>)> {
+    let start = Instant::now();
+    run_steps(ctx, job, io, Some(log), Some(&miss.key))?;
+    let digest = store(ctx, job, miss, &log.lock().unwrap(), start.elapsed().as_millis() as u64)?;
+    Ok((Status::Ok, Some(digest)))
+}
+
+/// Store the result of a run under the task's key, returning its output digest.
+fn store(ctx: &Ctx, job: &Job, Miss { parts, key }: Miss, log: &[u8], duration_ms: u64) -> Result<String> {
+    let spec = job.cache.as_ref().expect("only cached tasks miss");
     let outputs = collect_outputs(&ctx.store, &job.root, &spec.outputs)?;
-    let log_bytes = log.lock().unwrap();
-    let log_hash = if log_bytes.is_empty() { None } else { Some(ctx.store.put_bytes(&log_bytes)?) };
-    let result = ActionResult { outputs, log: log_hash.clone(), duration_ms };
+    let log = if log.is_empty() { None } else { Some(ctx.store.put_bytes(log)?) };
+    let result = ActionResult { outputs, log: log.clone(), duration_ms };
     ctx.store.put_action(&key, &result)?;
-
     let read = match &spec.depfile {
         Some(df) => {
             let read = read_depfile(&job.root, &job.cwd, df, &parts.files)?;
@@ -360,9 +446,79 @@ fn execute_cached(
         None => None,
     };
     let digest = result.output_digest();
-    LastRun { label: task, key, output_digest: digest.clone(), parts, read, log: log_hash }
+    LastRun { label: job.label.to_string(), key, output_digest: digest.clone(), parts, read, log }
         .save(&ctx.state_dir, &job.label)?;
-    Ok((if found { Status::Exists } else { Status::Ok }, Some(digest)))
+    Ok(digest)
+}
+
+/// The first half of a batched task, run on its own thread: the cache check.
+fn check_member(ctx: &Ctx, i: usize, job: Job, deps: BTreeMap<String, String>) -> Msg {
+    let started = start(ctx, &job, false);
+    let result = match check(ctx, &job, deps) {
+        Ok(Check::Miss(miss)) => return Msg::Missed(Box::new(Member { i, job, miss: *miss, started })),
+        Ok(Check::Done(status, digest)) => Ok((status, Some(digest))),
+        Err(e) => Err(e),
+    };
+    Msg::Done(i, finish(ctx, &job, started, false, &[], result))
+}
+
+/// Run a batch as one command: `run`, every member's `each`, then `after`, in the
+/// first member's directory and environment. When it fails, each member runs
+/// alone to find out which ones failed.
+fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Vec<(usize, Finished)> {
+    let alone = |m: Member| {
+        let log = Mutex::new(Vec::new());
+        let result = run_alone(ctx, &m.job, Io::Pipe, &log, m.miss);
+        (m.i, finish(ctx, &m.job, m.started, false, &log.into_inner().unwrap(), result))
+    };
+    if members.len() == 1 {
+        return members.into_iter().map(alone).collect();
+    }
+    let lead = &members[0].job;
+    let spec = members[0].batch();
+    let each = members.iter().flat_map(|m| &m.batch().each);
+    let argv = spec.run.iter().chain(each).chain(&spec.after).cloned().collect();
+    for m in &members {
+        ctx.bus.emit(Event::Batched { task: m.job.label.to_string(), lead: lead.label.to_string() });
+    }
+    let log = Mutex::new(Vec::new());
+    let start = Instant::now();
+    let failure = run_step(ctx, lead, &Step::Argv(argv), Io::Pipe, Some(&log), None).err();
+    if failure.as_ref().is_some_and(|e| e.is::<StepFailed>()) && !interrupted() {
+        return members.into_iter().map(alone).collect();
+    }
+    let (log, duration_ms) = (log.into_inner().unwrap(), start.elapsed().as_millis() as u64);
+    members
+        .into_iter()
+        .map(|m| {
+            let result = match &failure {
+                None => store(ctx, &m.job, m.miss, &log, duration_ms).map(|d| (Status::Ok, Some(d))),
+                Some(e) => Err(match e.downcast_ref::<StepFailed>() {
+                    Some(&sf) => sf.into(),
+                    None => anyhow!("{e:#}"),
+                }),
+            };
+            (m.i, finish(ctx, &m.job, m.started, false, &log, result))
+        })
+        .collect()
+}
+
+/// Take `need` tokens, or ask the jobserver for the missing ones.
+fn take_tokens(
+    tokens: &mut Vec<jobserver::Acquired>,
+    requested: &mut usize,
+    helper: &jobserver::HelperThread,
+    need: usize,
+) -> Option<Vec<jobserver::Acquired>> {
+    if tokens.len() < need {
+        let missing = need - tokens.len();
+        for _ in *requested..missing {
+            helper.request_token();
+        }
+        *requested = (*requested).max(missing);
+        return None;
+    }
+    Some(tokens.drain(..need).collect())
 }
 
 /// The inputs whose contents count after a dep file: the files it lists, and
@@ -475,37 +631,39 @@ fn exists(job: &Job, check: &Step, key: &str) -> Result<bool> {
 }
 
 fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Mutex<Vec<u8>>>, key: Option<&str>) -> Result<()> {
+    job.steps.iter().try_for_each(|step| run_step(ctx, job, step, io, log, key))
+}
+
+fn run_step(ctx: &Ctx, job: &Job, step: &Step, io: Io, log: Option<&Mutex<Vec<u8>>>, key: Option<&str>) -> Result<()> {
     let task = job.label.to_string();
-    for step in &job.steps {
-        ctx.bus.emit(Event::Command { task: task.clone(), command: step.to_string() });
-        let (prog, mut cmd) = command(job, step, key)?;
-        ctx.jobserver.configure_make(&mut cmd);
-        let status = match io {
-            Io::Inherit => {
-                let status = signals::foreground(|| cmd.status()).with_context(|| format!("starting `{prog}`"))?;
-                if signals::killed_by_interrupt(&status) {
-                    signals::set_interrupted();
-                }
-                status
+    ctx.bus.emit(Event::Command { task: task.clone(), command: step.to_string() });
+    let (prog, mut cmd) = command(job, step, key)?;
+    ctx.jobserver.configure_make(&mut cmd);
+    let status = match io {
+        Io::Inherit => {
+            let status = signals::foreground(|| cmd.status()).with_context(|| format!("starting `{prog}`"))?;
+            if signals::killed_by_interrupt(&status) {
+                signals::set_interrupted();
             }
-            Io::Pipe => {
-                cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-                signals::own_group(&mut cmd);
-                let mut child = cmd.spawn().with_context(|| format!("starting `{prog}`"))?;
-                let out = child.stdout.take().expect("piped");
-                let err = child.stderr.take().expect("piped");
-                signals::with_group(child.id(), || {
-                    std::thread::scope(|s| {
-                        s.spawn(|| pump(out, false, &task, &ctx.bus, log));
-                        s.spawn(|| pump(err, true, &task, &ctx.bus, log));
-                    });
-                    child.wait()
-                })?
-            }
-        };
-        if !status.success() {
-            return Err(StepFailed(status.code()).into());
+            status
         }
+        Io::Pipe => {
+            cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            signals::own_group(&mut cmd);
+            let mut child = cmd.spawn().with_context(|| format!("starting `{prog}`"))?;
+            let out = child.stdout.take().expect("piped");
+            let err = child.stderr.take().expect("piped");
+            signals::with_group(child.id(), || {
+                std::thread::scope(|s| {
+                    s.spawn(|| pump(out, false, &task, &ctx.bus, log));
+                    s.spawn(|| pump(err, true, &task, &ctx.bus, log));
+                });
+                child.wait()
+            })?
+        }
+    };
+    if !status.success() {
+        return Err(StepFailed(status.code()).into());
     }
     Ok(())
 }

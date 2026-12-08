@@ -161,6 +161,8 @@ child processes. A second one kills them and exits.
 {"ts":1765065600123,"event":"cache_miss","task":"//:build","key":"9f2c…","reasons":["file src/main.rs changed"]}
 ```
 
-Events: `build_started`, `task_started`, `cache_hit`, `cache_miss`, `command`, `output`,
+Events: `build_started`, `task_started`, `cache_hit`, `cache_miss`, `batched`, `command`, `output`,
 `task_finished` (with `status`: `ok`, `cached`, `fresh`, `exists`, `failed` or `skipped`) and
-`build_finished`. Every event has `ts`, milliseconds since the Unix epoch.
+`build_finished`. Every event has `ts`, milliseconds since the Unix epoch. A `batched` event names
+the `lead` task of a [batch](@/docs/concepts/caching.md#batches): the `command` and `output`
+events of the batch carry the lead task's name.

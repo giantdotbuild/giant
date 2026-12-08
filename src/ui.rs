@@ -62,6 +62,8 @@ pub struct Terminal {
     width: usize,
     reasons: HashMap<String, String>,
     tails: HashMap<String, VecDeque<String>>,
+    /// The task whose output stands for a batched task's.
+    leads: HashMap<String, String>,
     failures: Vec<String>,
     tasks: usize,
     live: Option<Live>,
@@ -111,6 +113,7 @@ impl Terminal {
             width,
             reasons: HashMap::new(),
             tails: HashMap::new(),
+            leads: HashMap::new(),
             failures: Vec::new(),
             tasks: 0,
         }
@@ -130,7 +133,9 @@ impl Terminal {
 
     fn print_tail(&self, err: &mut impl Write, task: &str) {
         let s = &self.style;
-        if let Some(tail) = self.tails.get(task).filter(|t| !t.is_empty()) {
+        // A batched task's output is its batch's.
+        let source = self.leads.get(task).map_or(task, String::as_str);
+        if let Some(tail) = self.tails.get(source).filter(|t| !t.is_empty()) {
             let title = format!("{} (last {} lines)", Self::name(task), tail.len());
             let _ = writeln!(err, "\n{} {}", s.red("──"), s.bold(&title));
             for l in tail {
@@ -204,7 +209,17 @@ impl Terminal {
         let mut err = std::io::stderr().lock();
         match e {
             Event::BuildStarted { tasks, .. } => self.tasks = *tasks,
+            Event::Batched { task, lead } => {
+                if task != lead {
+                    self.leads.insert(task.clone(), lead.clone());
+                    if let Some(r) = self.live.as_mut().and_then(|l| l.running.get_mut(task)) {
+                        r.1 = format!("in a batch with {}", Self::name(lead));
+                    }
+                }
+            }
             Event::Command { task, command } => {
+                // Its own command again: a batch that failed reruns its tasks alone.
+                self.leads.remove(task);
                 if self.verbosity >= Verbosity::Verbose || (!self.prefix && self.verbosity == Verbosity::Normal) {
                     let mut lines = command.trim().lines();
                     let first = lines.next().unwrap_or_default();

@@ -63,6 +63,12 @@ pub enum Event {
         line: String,
         stderr: bool,
     },
+    /// A task runs as part of a batch: one command for several tasks, whose
+    /// `command` and `output` events carry the lead task.
+    Batched {
+        task: String,
+        lead: String,
+    },
     TaskFinished {
         task: String,
         status: Status,

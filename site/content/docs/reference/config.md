@@ -71,6 +71,7 @@ run = "cargo build --release"
 | `outputs` | Files and directories the task produces, restored on a cache hit |
 | `depfile` | A Make-style dep file the command writes, to narrow `inputs`. It narrows only the file types it lists |
 | `exists` | A command that succeeds when the result already exists elsewhere, like an image in a registry. Checked on a cache miss; see [Results kept elsewhere](@/docs/concepts/caching.md#results-kept-elsewhere) |
+| `batch` | `{ group, run, each, after }`: tasks of one group that miss the cache together run as one command: `run`, each task's `each`, then `after`; see [Batches](@/docs/concepts/caching.md#batches) |
 | `cache` | `false` to always run, even with inputs or a rule that caches; for live or flaky tests |
 | `interactive` | Attach the terminal and run alone |
 | `cpus` | `-j` slots the task takes: a number, or `"all"` to run alone |
@@ -79,7 +80,7 @@ run = "cargo build --release"
 | `rule` | Compute the task with a [rule](@/docs/reference/rules.md); other fields go to the rule |
 
 A task with `outputs` needs `inputs`, since only cached tasks have outputs to restore. A task with
-`exists` needs `inputs` and no `outputs`.
+`exists` needs `inputs` and no `outputs`, and one with `batch` needs `inputs`.
 
 ## Environment of a running task
 
