@@ -103,7 +103,8 @@ pub struct RuleTask {
 }
 
 /// Discoverers that `giant init` runs when none are named.
-pub const BUILTIN_DISCOVERERS: [&str; 8] = ["cargo", "go", "node", "python", "cmake", "meson", "docker", "nix"];
+pub const BUILTIN_DISCOVERERS: [&str; 9] =
+    ["cargo", "go", "node", "python", "gradle", "cmake", "meson", "docker", "nix"];
 
 /// What a discoverer returns: package path, then task name, then the task
 /// as it goes in giant.toml (a command string or a table).

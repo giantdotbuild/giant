@@ -124,9 +124,14 @@ impl Workspace {
     /// Env that makes go use giant as its build cache, when `compilers_on`.
     /// Tasks get it without it counting toward their keys, so machines with
     /// and without it share hits. A `GOCACHEPROG` you set yourself wins.
-    /// sccache gets a server per run instead; see `sccache::start`.
+    /// sccache gets a server per run instead; see `sccache::start`. Other tools,
+    /// like Gradle's build cache, get where the remote is.
     pub fn compiler_env(&self) -> BTreeMap<String, String> {
         let mut env = BTreeMap::new();
+        if let Some((remote, upload)) = self.store().remote().filter(|_| self.compilers_on()) {
+            env.insert("GIANT_REMOTE_CACHE".into(), remote.into());
+            env.insert("GIANT_CACHE_UPLOAD".into(), if upload { "1" } else { "0" }.into());
+        }
         if self.compilers_on()
             && std::env::var_os("GOCACHEPROG").is_none()
             && let Ok(exe) = std::env::current_exe()

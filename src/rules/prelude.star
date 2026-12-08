@@ -591,6 +591,50 @@ def discover_meson(ctx):
             })
     return found
 
+# With giant's remote over HTTP (`compilers = true`), an init script points Gradle's
+# build cache at the server's /gradle/ endpoint, whatever the build's settings say.
+_GRADLE_CACHE = """set --
+case ${GIANT_REMOTE_CACHE:-} in http://*|https://*)
+  init="$GIANT_ROOT/.giant/gradle-cache.gradle"
+  mkdir -p "$GIANT_ROOT/.giant"
+  cat > "$init" <<'GRADLE'
+gradle.settingsEvaluated { settings ->
+  settings.buildCache.remote(HttpBuildCache) {
+    url = System.getenv('GIANT_REMOTE_CACHE').replaceAll('/+$', '') + '/gradle/'
+    push = System.getenv('GIANT_CACHE_UPLOAD') != '0'
+    allowInsecureProtocol = true
+    def token = System.getenv('GIANT_CACHE_TOKEN')
+    if (token) { credentials { username = 'giant'; password = token } }
+  }
+}
+GRADLE
+  set -- --init-script "$init" --build-cache;;
+esac
+"""
+
+def gradle_task(ctx):
+    """Run Gradle tasks (attrs: tasks, default the task name) with the wrapper if the
+    build has one, using giant's -j as Gradle's worker count. Not cached: Gradle
+    keeps track of what's up to date itself."""
+    gradle = "./gradlew" if ctx.exists("gradlew") else "gradle"
+    tasks = ctx.attrs.get("tasks", ctx.name)
+    return task(
+        description = "{} {}".format(gradle, tasks),
+        run = _GRADLE_CACHE + '{} "$@" --max-workers="$GIANT_JOBS" {}'.format(gradle, tasks),
+    )
+
+def discover_gradle(ctx):
+    """For each topmost Gradle build, `build` (assemble) and `test`. Builds inside
+    another one, like its subprojects and buildSrc, are part of it."""
+    files = ctx.glob(["**/settings.gradle", "**/settings.gradle.kts", "**/build.gradle", "**/build.gradle.kts"])
+    dirs = {_parent(f): True for f in files}
+    found = {}
+    for dir in dirs:
+        if not any([d != dir and (d == "" or dir.startswith(d + "/")) for d in dirs]):
+            _add(found, dir, "build", {"rule": "gradle_task", "tasks": "assemble"})
+            _add(found, dir, "test", {"rule": "gradle_task"})
+    return found
+
 # Picks the first image builder on the PATH when the task runs, so the command, and
 # with it the key and the pushed tag, is the same on every machine.
 _CONTAINER_PICK = """t=

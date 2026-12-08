@@ -491,7 +491,7 @@ fn init_runs_custom_discoverers() {
     let out = p.run(&["init", "nope"]);
     assert_eq!(out.code, 2);
     assert!(
-        out.stderr.contains("there are: cargo, go, node, python, cmake, meson, docker, nix, helm, broken"),
+        out.stderr.contains("there are: cargo, go, node, python, gradle, cmake, meson, docker, nix, helm, broken"),
         "{}",
         out.all()
     );
@@ -2000,4 +2000,50 @@ fn pushed_images_are_cached_on_their_build_context() {
     run();
     let c = calls();
     assert!(c.starts_with("skopeo inspect") && c.lines().count() == 1, "{c}");
+}
+
+#[test]
+fn gradle_builds_share_giant_s_cache_server() {
+    // The fake wrapper records its arguments and the build cache the init script would set.
+    let gradlew = "#!/bin/sh\necho \"gradlew $*\" >> \"$GIANT_ROOT/calls\"\n\
+                   for a; do case $a in *.gradle) grep -o 'gradle/' \"$a\" >> \"$GIANT_ROOT/calls\";; esac; done\n";
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("settings.gradle.kts", "rootProject.name = \"shop\"\ninclude(\"app\", \"lib\")\n"),
+        ("app/build.gradle.kts", "plugins { application }\n"),
+        ("lib/build.gradle.kts", "plugins { `java-library` }\n"),
+        ("gradlew", gradlew),
+        // Inside the root build, so part of it.
+        ("buildSrc/build.gradle.kts", "plugins { `kotlin-dsl` }\n"),
+    ]);
+    fs::set_permissions(p.root().join("gradlew"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    p.run(&["init", "gradle"]).ok();
+    let root = p.read("giant.toml");
+    assert!(root.contains("[task.build]\nrule = \"gradle_task\"\ntasks = \"assemble\""), "{root}");
+    assert!(root.contains("[task.test]\nrule = \"gradle_task\""), "{root}");
+    for dir in ["app", "lib", "buildSrc"] {
+        assert!(!p.root().join(dir).join("giant.toml").exists(), "{dir}");
+    }
+
+    let calls = || {
+        let c = fs::read_to_string(p.root().join("calls")).unwrap_or_default();
+        let _ = fs::remove_file(p.root().join("calls"));
+        c
+    };
+    p.run(&["-j3", "build"]).ok();
+    assert_eq!(calls(), "gradlew --max-workers=3 assemble\n");
+    // With compilers shared, Gradle's build cache goes to giant's server too.
+    p.write("giant.toml", &format!("{root}\n[workspace.cache]\nremote = 'http://127.0.0.1:1'\ncompilers = true\n"));
+    p.run(&["-j3", "build"]).ok();
+    let c = calls();
+    assert!(
+        c.starts_with("gradlew --init-script ") && c.contains("--build-cache --max-workers=3 assemble\ngradle/\n"),
+        "{c}"
+    );
+
+    // Builds side by side each get tasks.
+    let p = Project::new(&[("android/settings.gradle", ""), ("backend/build.gradle.kts", "")]);
+    p.run(&["init", "gradle"]).ok();
+    assert!(p.read("android/giant.toml").contains("[task.test]"));
+    assert!(p.read("backend/giant.toml").contains("[task.build]"));
 }

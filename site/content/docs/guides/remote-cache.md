@@ -115,7 +115,13 @@ Outside giant, the same works by hand: `GOCACHEPROG="giant cache gocacheprog"` f
 
 ## Gradle
 
-A giant server is also a Gradle HTTP build cache, at `<server>/gradle/`. Gradle sends the token as
+A giant server is also a Gradle HTTP build cache, at `<server>/gradle/`. With `compilers = true`,
+`gradle_task` tasks (what `giant init gradle` adds) use it without any change to your build: giant
+hands Gradle an init script that sets the remote build cache and turns it on. On moshi, with a
+clean checkout and no local Gradle cache, `giant build` took 0.7s against 3.0s, with 11 of 30
+tasks from the server.
+
+To use the server from Gradle run outside giant, set it in your settings. Gradle sends the token as
 the password of Basic auth; the username can be anything:
 
 ```kotlin,name=settings.gradle.kts

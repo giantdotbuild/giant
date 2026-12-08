@@ -19,7 +19,7 @@ inputs = ["devenv.lock", "$RUSTFLAGS"]       # inputs of every cached task
 dir = ".cache/giant"                         # default: $GIANT_CACHE_DIR or ~/.cache/giant
 remote = "http://cache.internal:7878"        # or "s3://bucket/prefix"; GIANT_REMOTE_CACHE overrides
 upload = true                                # false: read only (GIANT_CACHE_UPLOAD overrides)
-compilers = false                            # true: go and sccache use the remote too (GIANT_CACHE_COMPILERS overrides)
+compilers = false                            # true: go, sccache and Gradle use the remote too (GIANT_CACHE_COMPILERS overrides)
 
 [workspace.events]
 sinks = ["file://.giant/events.jsonl"]
@@ -91,6 +91,8 @@ A task with `outputs` needs `inputs`, since only cached tasks have outputs to re
 - `GIANT_KEY`: the cache key, for cached tasks. It changes whenever an input does
 - `GIANT_JOBS`: the run's `-j`, for a tool's own `-j`. Tools that read the jobserver stay
   within it; for one that doesn't, set `cpus = "all"` as well
+- `GIANT_REMOTE_CACHE` and `GIANT_CACHE_UPLOAD` (`1` or `0`): with `compilers = true`, where the
+  remote cache is and whether to write to it, for tools with a cache of their own, like Gradle
 
 Tasks also get a make jobserver in `MAKEFLAGS` and `CARGO_MAKEFLAGS`.
 

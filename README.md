@@ -48,7 +48,7 @@ If you happen to use Nix, there's a flake: `nix profile install github:giantdotb
 Then, in a project:
 
 ```bash
-giant init      # finds Rust, Go, npm, Python, C/C++, Docker and Nix projects, or wraps a justfile/Makefile
+giant init      # finds Rust, Go, npm, Python, Gradle, C/C++, Docker and Nix, or wraps a justfile/Makefile
 giant           # list tasks
 giant test      # run one
 ```

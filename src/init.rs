@@ -156,8 +156,7 @@ pub fn render(dir: &Path) -> String {
         return s;
     }
     let tasks = guesses(dir);
-    // Python's discoverer fills in a project's tasks.
-    if tasks.is_empty() && !dir.join("pyproject.toml").exists() {
+    if tasks.is_empty() {
         s.push_str("[task]\nhello = \"echo hello from giant\"\n");
     }
     for (i, t) in tasks.iter().enumerate() {
@@ -185,7 +184,8 @@ pub fn render(dir: &Path) -> String {
 /// yet. With `check`, report missing tasks instead of adding them.
 pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
     let path = dir.join(FILE_NAME);
-    if !path.exists() {
+    let created = !path.exists();
+    if created {
         if check {
             println!("no {}", path.display());
             return Ok(1);
@@ -227,7 +227,15 @@ pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
         let file = pkg.abs(&ws.root).join(FILE_NAME);
         let context = || format!("adding tasks to {}", file.display());
         let text = read_or_empty(&file).with_context(context)?;
-        let (doc, added, hidden) = add_tasks(&text, tasks).with_context(context)?;
+        let (mut doc, added, hidden) = add_tasks(&text, tasks).with_context(context)?;
+        // The starter's placeholder goes once discovered tasks take its place.
+        if created && file == path && !added.is_empty() {
+            let mut d: DocumentMut = doc.parse()?;
+            if let Some(t) = d["task"].as_table_like_mut() {
+                t.remove("hello");
+            }
+            doc = d.to_string();
+        }
         for name in hidden {
             println!(
                 "note: //{pkg}:{name} is a plain command; delete it for the cached one giant init found, or add it to ignore_discovered"
