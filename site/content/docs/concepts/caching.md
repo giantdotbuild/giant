@@ -143,10 +143,11 @@ failed = { pattern = '^FAIL\s+(\S+)', exit = [1] }
 ```
 
 The tasks the output names fail, and the rest pass and are cached without running again. If the
-exit code isn't listed, the rest may not have run, so they run again together as a batch. If the
-output names nothing or a task that isn't in the batch, giant falls back to rerunning each task
-alone. The tool should keep going after a failure (`go test` does; for others it's a flag like
-`--no-fail-fast`), or the tasks after it never ran.
+exit code isn't listed, the rest may not have run, so they run again together as a batch. When
+the exit code can't tell, a `stopped` pattern can: a line it matches, such as a build error, means
+the tool stopped early. If the output names nothing or a task that isn't in the batch, giant falls
+back to rerunning each task alone. The tool should keep going after a failure (`go test` does; for
+others it's a flag like `--no-fail-fast`), or the tasks after it never ran.
 
 A task's result counts as the same whether it ran alone or in a batch, so the tool has to give the
 same answer either way. With cargo that's nearly true: crates built together can enable more

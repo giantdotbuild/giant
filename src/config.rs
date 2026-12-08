@@ -153,14 +153,16 @@ pub struct Batch {
 
 /// How to tell from a failed batch's output which tasks failed, so the others
 /// pass without running again: `pattern` matches a failure's line and captures
-/// a task's `id`. With `exit`, only those exit codes mean the tasks themselves
-/// failed; any other code reruns each task alone.
+/// a task's `id`. The tasks it doesn't name passed, unless the exit code isn't
+/// one `exit` lists or a line matches `stopped`: then the tool stopped early,
+/// and they run again together.
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Failed {
     pub pattern: String,
     #[serde(default)]
     pub exit: Vec<i32>,
+    pub stopped: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]

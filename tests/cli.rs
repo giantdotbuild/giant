@@ -1416,15 +1416,16 @@ fn words_for_a_task_without_a_command_are_an_error() {
 #[test]
 fn a_failed_batch_names_its_failures() {
     // `t.sh` prints `FAIL <name>` for names listed in `bad` and exits with the code in `code`,
-    // or exits 7 without printing anything while `broken` exists.
+    // or exits 7 without printing anything while `broken` exists. It prints `STOP` while `stop`
+    // exists.
     let pkg = |name: &str| {
         format!(
             "[task.test]\ndir = '//'\nrun = [['sh', 't.sh', 'solo', '{name}']]\ninputs = ['src/**']\n\
              batch = {{ group = 't', run = ['sh', 't.sh'], each = ['{name}'], id = '{name}', \
-             failed = {{ pattern = '^FAIL (\\S+)$', exit = [3] }} }}\n"
+             failed = {{ pattern = '^FAIL (\\S+)$', exit = [3], stopped = '^STOP$' }} }}\n"
         )
     };
-    let script = "echo \"$*\" >> calls\n[ -f broken ] && exit 7\ncode=0\nfor x in \"$@\"; do grep -qx \"$x\" bad && { echo \"FAIL $x\"; code=$(cat code); }; done\nexit $code\n";
+    let script = "echo \"$*\" >> calls\n[ -f broken ] && exit 7\ncode=0\n[ -f stop ] && echo STOP\nfor x in \"$@\"; do grep -qx \"$x\" bad && { echo \"FAIL $x\"; code=$(cat code); }; done\nexit $code\n";
     let p = Project::new(&[
         ("giant.toml", ""),
         ("t.sh", script),
@@ -1459,6 +1460,16 @@ fn a_failed_batch_names_its_failures() {
     }
     assert_eq!(p.run(&["//...:test"]).code, 5);
     assert_eq!(calls(), "a b c\na b\n");
+    // A listed exit code, but a line says the tool stopped early: the rest run again together.
+    p.write("bad", "a\n");
+    p.write("code", "3");
+    p.write("stop", "");
+    for t in ["a", "b", "c"] {
+        p.write(&format!("{t}/src/x"), "s");
+    }
+    assert_eq!(p.run(&["//...:test"]).code, 3);
+    assert_eq!(calls(), "a b c\nb c\n");
+    fs::remove_file(p.root().join("stop")).unwrap();
     // Output that names no task: run each alone.
     p.write("broken", "");
     p.write("bad", "");

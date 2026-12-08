@@ -524,17 +524,19 @@ fn run_batch(ctx: &Ctx, members: Vec<Member>) -> (Vec<(usize, Finished)>, Vec<Ve
 }
 
 /// The ids of the tasks a failed batch's output names with its `failed`
-/// pattern, and whether the rest passed: they did when the exit code is one
-/// `exit` lists, or `exit` is empty. `None` when the output names no task, or
-/// one that isn't in the batch.
+/// pattern, and whether the rest passed: they did unless the exit code isn't
+/// one a non-empty `exit` lists, or a line matches `stopped`. `None` when the
+/// output names no task, or one that isn't in the batch.
 fn named_failures(members: &[Member], log: &[u8], sf: StepFailed) -> Option<(BTreeSet<String>, bool)> {
-    let (pattern, exit) = members[0].batch().failed.as_ref()?;
-    let named: BTreeSet<String> = String::from_utf8_lossy(log)
+    let f = members[0].batch().failed.as_ref()?;
+    let log = String::from_utf8_lossy(log);
+    let named: BTreeSet<String> = log
         .lines()
-        .filter_map(|l| Some(pattern.captures(l)?.iter().skip(1).flatten().next()?.as_str().to_string()))
+        .filter_map(|l| Some(f.pattern.captures(l)?.iter().skip(1).flatten().next()?.as_str().to_string()))
         .collect();
     let ids: BTreeSet<&str> = members.iter().filter_map(|m| m.batch().id.as_deref()).collect();
-    let rest_passed = exit.is_empty() || sf.0.is_some_and(|c| exit.contains(&c));
+    let rest_passed = (f.exit.is_empty() || sf.0.is_some_and(|c| f.exit.contains(&c)))
+        && !f.stopped.as_ref().is_some_and(|s| log.lines().any(|l| s.is_match(l)));
     (!named.is_empty() && named.iter().all(|n| ids.contains(n.as_str()))).then_some((named, rest_passed))
 }
 

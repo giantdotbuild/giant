@@ -50,8 +50,15 @@ pub struct BatchSpec {
     pub each: Vec<String>,
     pub after: Vec<String>,
     pub id: Option<String>,
-    /// The `failed` pattern, compiled, and its exit codes.
-    pub failed: Option<(regex::Regex, Vec<i32>)>,
+    pub failed: Option<FailedSpec>,
+}
+
+/// `batch.failed`, its patterns compiled.
+#[derive(Debug, Clone)]
+pub struct FailedSpec {
+    pub pattern: regex::Regex,
+    pub exit: Vec<i32>,
+    pub stopped: Option<regex::Regex>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -187,12 +194,15 @@ impl Job {
                 let failed = match &b.failed {
                     Some(_) if b.id.is_none() => bail!("in {}: `batch.failed` needs an `id` for the task", node.label),
                     Some(f) => {
-                        let re = regex::Regex::new(&f.pattern)
-                            .with_context(|| format!("in {}: `batch.failed` pattern", node.label))?;
-                        if re.captures_len() < 2 {
+                        let regex = |s: &str| {
+                            regex::Regex::new(s).with_context(|| format!("in {}: `batch.failed` pattern", node.label))
+                        };
+                        let pattern = regex(&f.pattern)?;
+                        if pattern.captures_len() < 2 {
                             bail!("in {}: the `batch.failed` pattern needs a group capturing the `id`", node.label);
                         }
-                        Some((re, f.exit.clone()))
+                        let stopped = f.stopped.as_deref().map(regex).transpose()?;
+                        Some(FailedSpec { pattern, exit: f.exit.clone(), stopped })
                     }
                     None => None,
                 };
