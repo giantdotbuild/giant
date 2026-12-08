@@ -132,11 +132,23 @@ pub fn render(dir: &Path) -> String {
     if !inside_workspace(dir) {
         s.push_str("[workspace]\n");
         // What pins the toolchain is an input of everything.
-        let locks: Vec<_> = ["devenv.lock", "flake.lock", "rust-toolchain.toml", "rust-toolchain", ".tool-versions"]
-            .into_iter()
-            .filter(|f| dir.join(f).is_file())
-            .map(|f| format!("\"{f}\""))
-            .collect();
+        let locks: Vec<_> = [
+            "devenv.lock",
+            "flake.lock",
+            "rust-toolchain.toml",
+            "rust-toolchain",
+            ".tool-versions",
+            ".nvmrc",
+            ".node-version",
+            ".python-version",
+            ".go-version",
+            "mise.toml",
+            ".mise.toml",
+        ]
+        .into_iter()
+        .filter(|f| dir.join(f).is_file())
+        .map(|f| format!("\"{f}\""))
+        .collect();
         if !locks.is_empty() {
             let _ = writeln!(s, "inputs = [{}]", locks.join(", "));
         }
@@ -350,9 +362,11 @@ mod tests {
     #[test]
     fn toolchain_locks_are_workspace_inputs() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join("devenv.lock"), "{}").unwrap();
+        for f in ["devenv.lock", ".nvmrc", ".python-version", "mise.toml"] {
+            std::fs::write(tmp.path().join(f), "").unwrap();
+        }
         let cfg = Config::parse(&render(tmp.path())).unwrap();
-        assert_eq!(cfg.workspace.unwrap().inputs, ["devenv.lock"]);
+        assert_eq!(cfg.workspace.unwrap().inputs, ["devenv.lock", ".nvmrc", ".python-version", "mise.toml"]);
     }
 
     #[test]

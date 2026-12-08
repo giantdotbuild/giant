@@ -73,7 +73,10 @@ inputs = ["devenv.lock", "rust-toolchain.toml", "$RUSTFLAGS"]
 ```
 
 Upgrading the compiler then invalidates everything, which is what you want. `giant init` adds the
-lock files it finds (`devenv.lock`, `flake.lock`, `rust-toolchain.toml`, `.tool-versions`).
+files at the root that pin toolchains: `devenv.lock`, `flake.lock`, `rust-toolchain(.toml)`,
+`.tool-versions`, `(.)mise.toml`, `.nvmrc`, `.node-version`, `.python-version` and `.go-version`.
+A package's own `.nvmrc` is already an input of its `node_script` tasks, and Go's `toolchain` line
+is in `go.mod`, which `go_binary` reads.
 
 ## Dep files
 
