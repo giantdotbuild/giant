@@ -1339,23 +1339,43 @@ fn cargo_tests_and_lints_of_changed_crates_batch() {
 
 #[test]
 fn cargo_tests_can_run_with_nextest() {
+    // The fake prints a failure the way nextest does for each crate listed in `bad`.
+    let fake = "#!/bin/sh\necho \"$@\" >> \"$GIANT_ROOT/calls\"\ncode=0\n\
+                for c in $(cat \"$GIANT_ROOT/bad\"); do echo \"        FAIL [   0.004s] (1/2) $c::it works\"; code=100; done\n\
+                echo '  TRY 1 FAIL [   0.001s] a flaky'\nexit $code\n";
     let p = Project::new(&[
         ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
         ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
         ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
         ("a/src/lib.rs", ""),
         ("b/src/lib.rs", ""),
-        ("bin/cargo-nextest", "#!/bin/sh\necho \"$@\" >> \"$GIANT_ROOT/calls\"\n"),
+        ("bad", ""),
+        ("bin/cargo-nextest", fake),
     ]);
     let bin = p.root().join("bin");
     fs::set_permissions(bin.join("cargo-nextest"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let run = |args: &[&str]| Run::from(p.cmd(args).env("PATH", &path).output().unwrap()).ok();
+    let run = |args: &[&str]| Run::from(p.cmd(args).env("PATH", &path).output().unwrap());
+    let calls = || {
+        let c = p.read("calls");
+        fs::remove_file(p.root().join("calls")).unwrap();
+        c
+    };
     // With cargo-nextest installed, init picks it.
-    run(&["init"]);
+    run(&["init"]).ok();
     assert!(p.read("a/giant.toml").contains("runner = \"nextest\""), "{}", p.read("a/giant.toml"));
-    run(&["//...:test"]);
-    assert_eq!(p.read("calls"), "nextest run -p a -p b --no-tests=pass\n");
+    run(&["//...:test"]).ok();
+    assert_eq!(calls(), "nextest run -p a -p b --no-tests=pass --no-fail-fast\n");
+    // When b fails, the output says so: a passes without running again.
+    p.write("a/src/lib.rs", "// 2\n");
+    p.write("b/src/lib.rs", "// 2\n");
+    p.write("bad", "b\n");
+    let out = run(&["//...:test"]);
+    assert_eq!(out.code, 100, "{}", out.all());
+    assert_eq!(calls(), "nextest run -p a -p b --no-tests=pass --no-fail-fast\n");
+    p.write("bad", "");
+    run(&["//...:test"]).ok();
+    assert_eq!(calls(), "nextest run -p b --no-tests=pass --no-fail-fast\n");
 }
 
 #[test]

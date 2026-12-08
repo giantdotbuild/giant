@@ -79,26 +79,38 @@ def cargo_binary(ctx):
         depfile = relpath(out + ".d"),
     )
 
-def _cargo_batched(ctx, cmd, after = [], config = []):
+def _cargo_batched(ctx, cmd, after = [], config = [], failed = None):
     """`cmd -p crate after`, run from the cargo workspace root, so the crates that
-    miss the cache together share one cargo command. config: files at that root it reads."""
+    miss the cache together share one cargo command. config: files at that root it
+    reads. failed: how the output names a failing crate, as `batch.failed`."""
     crate = ctx.attrs.get("crate", ctx.name)
     meta = _cargo_metadata(ctx)
     root = meta["workspace_root"]
+    batch = {"group": " ".join(cmd), "run": cmd, "each": ["-p", crate], "after": after}
+    if failed:
+        batch.update(id = crate, failed = failed)
     return task(
         description = " ".join(cmd + ["-p", crate]),
         run = [cmd + ["-p", crate] + after],
         dir = relpath(root),
         inputs = _cargo_inputs(meta, crate) + [relpath(root + "/" + f) for f in config],
-        batch = {"group": " ".join(cmd), "run": cmd, "each": ["-p", crate], "after": after},
+        batch = batch,
     )
+
+# A nextest failure, crash or timeout names the test's binary, `crate` or
+# `crate::name`. Exit code 100 means tests failed; others mean the build did.
+_NEXTEST_FAILED = {
+    "pattern": r"^\s+(?:FAIL|SIG[A-Z]+|TIMEOUT|ABORT|LEAK-FAIL) \[[^\]]*\] (?:\(\s*\d+/\d+\) )?([^:\s]+)",
+    "exit": [100],
+}
 
 def cargo_test(ctx):
     """Run a crate's tests; cached while the crate and its local deps are unchanged.
     attrs: crate, runner ("cargo", or "nextest" for cargo-nextest, which skips doctests)."""
     runner = ctx.attrs.get("runner", "cargo")
     if runner == "nextest":
-        return _cargo_batched(ctx, ["cargo", "nextest", "run"], ["--no-tests=pass"], [".config/nextest.toml"])
+        after = ["--no-tests=pass", "--no-fail-fast"]
+        return _cargo_batched(ctx, ["cargo", "nextest", "run"], after, [".config/nextest.toml"], _NEXTEST_FAILED)
     if runner != "cargo":
         fail("`runner` is \"cargo\" or \"nextest\", not \"{}\"".format(runner))
     return _cargo_batched(ctx, ["cargo", "test"])
