@@ -460,15 +460,28 @@ def discover_cmake(ctx):
             })
     return found
 
+# With giant's sccache server running, sccache goes in front of every compiler
+# given in the environment. Meson only adds it itself when it picks the
+# compiler, and Nix's Meson reads CC_FOR_BUILD before CC.
+_MESON_BUILD = """if [ -n "${SCCACHE_SERVER_PORT:-}" ]; then
+  for v in CC CXX CC_FOR_BUILD CXX_FOR_BUILD; do
+    eval "c=\\${$v:-}"
+    [ -z "$c" ] || export "$v=sccache $c"
+  done
+fi
+meson setup build && meson compile -C build"""
+
+def meson_build(ctx):
+    """Set up a Meson project in build/ and compile it, with giant's sccache
+    server when it runs."""
+    return task(description = "Set up and compile in build/", run = _MESON_BUILD)
+
 def discover_meson(ctx):
     """Per topmost Meson project: `build`, set up and compiled in build/, and
     `test` with `meson test` when it declares tests."""
     found = {}
     for dir, texts in _topmost_projects(ctx, "meson.build").items():
-        _add(found, dir, "build", {
-            "description": "Set up and compile in build/",
-            "run": "meson setup build && meson compile -C build",
-        })
+        _add(found, dir, "build", {"rule": "meson_build"})
         if [l for t in texts for l in t.splitlines() if l.strip().startswith("test(")]:
             _add(found, dir, "test", {
                 "description": "Run the tests with meson test",

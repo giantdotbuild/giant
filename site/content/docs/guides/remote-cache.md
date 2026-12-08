@@ -100,8 +100,9 @@ proc-macros and build scripts always compile. Entries from builds with and witho
 
 For C and C++, the same server works with CMake: tasks also get `CMAKE_C_COMPILER_LAUNCHER` and
 `CMAKE_CXX_COMPILER_LAUNCHER` set to `sccache`. They apply when CMake configures a build
-directory, so an existing one keeps the launcher it was configured with. Meson builds don't use
-the server yet.
+directory, so an existing one keeps the launcher it was configured with. Meson builds from
+`meson_build` put sccache in front of the compilers in `CC`, `CXX`, `CC_FOR_BUILD` and
+`CXX_FOR_BUILD`; the last two matter in Nix shells, where Meson reads them first.
 
 Anything you've set yourself wins: your own `RUSTC_WRAPPER`, CMake launchers or `GOCACHEPROG`,
 and sccache settings like `SCCACHE_DIR` or `SCCACHE_MULTILEVEL_CHAIN`. None of it counts toward

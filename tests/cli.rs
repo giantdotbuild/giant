@@ -1743,7 +1743,7 @@ fn init_discovers_meson_projects() {
     ]);
     p.run(&["init", "meson"]).ok();
     let root = p.read("giant.toml");
-    assert!(root.contains("meson setup build && meson compile -C build"), "{root}");
+    assert!(root.contains("[task.build]\nrule = \"meson_build\""), "{root}");
     assert!(root.contains("meson test -C build --no-rebuild") && root.contains("$GIANT_JOBS"), "{root}");
     assert!(root.contains("cpus = \"all\"") && root.contains("deps = [\"build\"]"), "{root}");
     for dir in ["lib", "subprojects/zlib", "tools/gen"] {
@@ -1755,4 +1755,35 @@ fn init_discovers_meson_projects() {
     p.run(&["init", "meson"]).ok();
     let svc = p.read("svc/giant.toml");
     assert!(svc.contains("[task.build]") && !svc.contains("meson test"), "{svc}");
+}
+
+#[test]
+fn meson_builds_put_sccache_in_front_of_the_compilers_giant_was_given() {
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n[task.build]\nrule = \"meson_build\"\n"),
+        (
+            "bin/meson",
+            "#!/bin/sh\n[ \"$1\" = setup ] && echo \"CC=${CC:-} CC_FOR_BUILD=${CC_FOR_BUILD:-} CXX=${CXX:-unset}\"\nexit 0\n",
+        ),
+    ]);
+    let bin = p.root().join("bin");
+    fs::set_permissions(bin.join("meson"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |port: Option<&str>| {
+        let mut cmd = p.cmd(&["build"]);
+        cmd.env("PATH", &path)
+            .env("CC", "gcc")
+            .env("CC_FOR_BUILD", "gcc")
+            .env_remove("CXX")
+            .env_remove("CXX_FOR_BUILD");
+        match port {
+            Some(port) => cmd.env("SCCACHE_SERVER_PORT", port),
+            None => cmd.env_remove("SCCACHE_SERVER_PORT"),
+        };
+        Run::from(cmd.output().unwrap()).ok().stdout
+    };
+    // Nix's Meson reads CC_FOR_BUILD before CC, so both get it; an unset CXX stays unset.
+    assert!(run(Some("4226")).contains("CC=sccache gcc CC_FOR_BUILD=sccache gcc CXX=unset"));
+    // Without giant's sccache server, the compilers are left alone.
+    assert!(run(None).contains("CC=gcc CC_FOR_BUILD=gcc CXX=unset"));
 }
