@@ -140,15 +140,26 @@ trap 'rm -rf "$d"' EXIT
 go build -o "$d/" "$@" || exit
 for p; do mkdir -p "$p/bin" && mv "$d/${p##*/}" "$p/bin/"; done"""
 
+def _go_packages(ctx, pkg):
+    """The packages `pkg` imports, then `pkg` itself, as `go list` prints them. For
+    the package's own directory, one listing of its module serves every binary in it."""
+    env = ["GOFLAGS", "GOWORK", "GOOS", "GOARCH", "CGO_ENABLED"]
+    inputs = ["//**/*.go", "//**/go.mod", "//**/go.sum", "//**/go.work", "//**/go.work.sum"]
+    gomod = ctx.run(["go", "env", "GOMOD"], inputs = ["//**/go.mod", "//**/go.work"], env = env).strip()
+    if pkg == "." and gomod and inside(gomod):
+        listed = ctx.run_json(["go", "list", "-e", "-json", "-deps", "./..."], dir = relpath(_parent(gomod)), inputs = inputs, env = env)
+        here = "//" + ctx.package if ctx.package else ""
+        for p in listed:
+            if inside(p["Dir"]) and relpath(p["Dir"]) == here:
+                index = {q["ImportPath"]: q for q in listed}
+                return [index[d] for d in p.get("Deps") or [] if d in index] + [p]
+    return ctx.run_json(["go", "list", "-json", "-deps", pkg], inputs = inputs, env = env)
+
 def go_binary(ctx):
     """Build a Go main package. attrs: package (.), out (bin/<name>)."""
     pkg = ctx.attrs.get("package", ".")
     out = ctx.attrs.get("out", "bin/" + ctx.name)
-    listed = ctx.run_json(
-        ["go", "list", "-json", "-deps", pkg],
-        inputs = ["//**/*.go", "//**/go.mod", "//**/go.sum", "//**/go.work", "//**/go.work.sum"],
-        env = ["GOFLAGS", "GOWORK", "GOOS", "GOARCH", "CGO_ENABLED"],
-    )
+    listed = _go_packages(ctx, pkg)
     inputs = ctx.glob(["//**/go.work", "//**/go.work.sum"])
     for p in listed:
         module = p.get("Module") or {}
