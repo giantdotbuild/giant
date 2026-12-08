@@ -1396,7 +1396,8 @@ fn words_for_a_task_without_a_command_are_an_error() {
 
 #[test]
 fn a_failed_batch_names_its_failures() {
-    // `t.sh` prints `FAIL <name>` for names listed in `bad` and exits with the code in `code`.
+    // `t.sh` prints `FAIL <name>` for names listed in `bad` and exits with the code in `code`,
+    // or exits 7 without printing anything while `broken` exists.
     let pkg = |name: &str| {
         format!(
             "[task.test]\ndir = '//'\nrun = [['sh', 't.sh', 'solo', '{name}']]\ninputs = ['src/**']\n\
@@ -1404,7 +1405,7 @@ fn a_failed_batch_names_its_failures() {
              failed = {{ pattern = '^FAIL (\\S+)$', exit = [3] }} }}\n"
         )
     };
-    let script = "echo \"$*\" >> calls\ncode=0\nfor x in \"$@\"; do grep -qx \"$x\" bad && { echo \"FAIL $x\"; code=$(cat code); }; done\nexit $code\n";
+    let script = "echo \"$*\" >> calls\n[ -f broken ] && exit 7\ncode=0\nfor x in \"$@\"; do grep -qx \"$x\" bad && { echo \"FAIL $x\"; code=$(cat code); }; done\nexit $code\n";
     let p = Project::new(&[
         ("giant.toml", ""),
         ("t.sh", script),
@@ -1430,13 +1431,22 @@ fn a_failed_batch_names_its_failures() {
     p.write("bad", "");
     p.run(&["//...:test"]).ok();
     assert_eq!(calls(), "solo b\n", "a and c passed in the batch");
-    // An exit code that isn't listed means something else broke: run each alone.
+    // With an exit code that isn't listed, the tasks after c may not have run: c fails, and
+    // the rest run again together.
     p.write("bad", "c\n");
     p.write("code", "5");
     for t in ["a", "b", "c"] {
         p.write(&format!("{t}/src/x"), "2");
     }
     assert_eq!(p.run(&["//...:test"]).code, 5);
+    assert_eq!(calls(), "a b c\na b\n");
+    // Output that names no task: run each alone.
+    p.write("broken", "");
+    p.write("bad", "");
+    for t in ["a", "b", "c"] {
+        p.write(&format!("{t}/src/x"), "3");
+    }
+    assert_eq!(p.run(&["//...:test"]).code, 7);
     let reruns = calls();
     let mut lines: Vec<_> = reruns.lines().collect();
     lines[1..].sort();

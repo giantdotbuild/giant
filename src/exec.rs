@@ -60,8 +60,8 @@ enum Msg {
     Done(usize, Finished),
     /// A batched task missed the cache and waits for the rest of its group.
     Missed(Box<Member>),
-    /// A batch failed: its tasks run again, each alone, to find which failed.
-    Rerun(Vec<Member>),
+    /// A batch failed without saying which tasks did: each group runs again as a batch.
+    Rerun(Vec<Vec<Member>>),
     Token(jobserver::Acquired),
 }
 
@@ -143,11 +143,11 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
             members.sort_by_key(|m| m.i);
             let (tx, ctx) = (tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let results = run_batch(&ctx, members);
+                let (done, again) = run_batch(&ctx, members);
                 drop(held);
-                match results {
-                    Ok(results) => results.into_iter().for_each(|(i, r)| drop(tx.send(Msg::Done(i, r)))),
-                    Err(members) => drop(tx.send(Msg::Rerun(members))),
+                done.into_iter().for_each(|(i, r)| drop(tx.send(Msg::Done(i, r))));
+                if !again.is_empty() {
+                    drop(tx.send(Msg::Rerun(again)));
                 }
             });
         }
@@ -235,10 +235,10 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
                 batches.entry(key).or_default().push(*m);
                 continue;
             }
-            Msg::Rerun(members) => {
-                // As batches of one, so they run in parallel like any task.
-                for m in members {
-                    batches.insert(format!("rerun {}", m.i), vec![m]);
+            Msg::Rerun(groups) => {
+                // Under keys of their own, so they run in parallel like any task.
+                for g in groups {
+                    batches.insert(format!("rerun {}", g[0].i), g);
                 }
                 continue;
             }
@@ -473,9 +473,9 @@ fn check_member(ctx: &Ctx, i: usize, job: Job, deps: BTreeMap<String, String>) -
 
 /// Run a batch as one command: `run`, every member's `each`, then `after`, in the
 /// first member's directory and environment. A batch of one runs the task's own
-/// command. When a batch of several fails, its members come back to run alone,
-/// to find out which ones failed.
-fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Result<Vec<(usize, Finished)>, Vec<Member>> {
+/// command. Returns the finished tasks, and the groups of tasks to run again as
+/// batches of their own when a failed batch doesn't say which tasks failed.
+fn run_batch(ctx: &Ctx, members: Vec<Member>) -> (Vec<(usize, Finished)>, Vec<Vec<Member>>) {
     let started = Instant::now();
     ctx.bus.emit(Event::Batched {
         lead: members[0].job.label.to_string(),
@@ -485,7 +485,7 @@ fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Result<Vec<(usize, Finished)>, 
         let Member { i, job, miss } = members.into_iter().next().expect("one member");
         let log = Mutex::new(Vec::new());
         let result = run_alone(ctx, &job, Io::Pipe, &log, miss);
-        return Ok(vec![(i, finish(ctx, &job, started, false, &log.into_inner().unwrap(), result))]);
+        return (vec![(i, finish(ctx, &job, started, false, &log.into_inner().unwrap(), result))], vec![]);
     }
     let lead = &members[0].job;
     let spec = members[0].batch();
@@ -494,44 +494,48 @@ fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Result<Vec<(usize, Finished)>, 
     let log = Mutex::new(Vec::new());
     let failure = run_step(ctx, lead, &Step::Argv(argv), Io::Pipe, Some(&log), None).err();
     let (log, duration_ms) = (log.into_inner().unwrap(), started.elapsed().as_millis() as u64);
-    // The tasks the output names failed; without names, run each alone to find them.
+    // Without names in the output, run each task alone to find the failures.
     let named = match failure.as_ref().and_then(|e| e.downcast_ref::<StepFailed>()) {
         Some(&sf) if !interrupted() => match named_failures(&members, &log, sf) {
             Some(named) => Some(named),
-            None => return Err(members),
+            None => return (vec![], members.into_iter().map(|m| vec![m]).collect()),
         },
         _ => None,
     };
-    Ok(members
-        .into_iter()
-        .map(|m| {
-            let passed = named.as_ref().is_some_and(|n| !n.contains(m.batch().id.as_deref().unwrap_or_default()));
-            let result = match &failure {
-                Some(e) if !passed => Err(match e.downcast_ref::<StepFailed>() {
-                    Some(&sf) => sf.into(),
-                    None => anyhow!("{e:#}"),
-                }),
-                _ => store(ctx, &m.job, m.miss, &log, duration_ms).map(|d| (Status::Ok, Some(d))),
-            };
-            (m.i, finish(ctx, &m.job, started, false, &log, result))
-        })
-        .collect())
+    let (mut done, mut again) = (vec![], vec![]);
+    for m in members {
+        let unnamed =
+            named.as_ref().filter(|(failed, _)| !failed.contains(m.batch().id.as_deref().unwrap_or_default()));
+        if unnamed.is_some_and(|(_, rest_passed)| !rest_passed) {
+            again.push(m);
+            continue;
+        }
+        let result = match &failure {
+            Some(e) if unnamed.is_none() => Err(match e.downcast_ref::<StepFailed>() {
+                Some(&sf) => sf.into(),
+                None => anyhow!("{e:#}"),
+            }),
+            _ => store(ctx, &m.job, m.miss, &log, duration_ms).map(|d| (Status::Ok, Some(d))),
+        };
+        done.push((m.i, finish(ctx, &m.job, started, false, &log, result)));
+    }
+    // The rest may not have run: they go again, together.
+    (done, if again.is_empty() { vec![] } else { vec![again] })
 }
 
 /// The ids of the tasks a failed batch's output names with its `failed`
-/// pattern. `None` when it can't tell: no pattern, an exit code the pattern
-/// doesn't cover, no names, or a name that isn't in the batch.
-fn named_failures(members: &[Member], log: &[u8], sf: StepFailed) -> Option<BTreeSet<String>> {
+/// pattern, and whether the rest passed: they did when the exit code is one
+/// `exit` lists, or `exit` is empty. `None` when the output names no task, or
+/// one that isn't in the batch.
+fn named_failures(members: &[Member], log: &[u8], sf: StepFailed) -> Option<(BTreeSet<String>, bool)> {
     let (pattern, exit) = members[0].batch().failed.as_ref()?;
-    if !exit.is_empty() && !sf.0.is_some_and(|c| exit.contains(&c)) {
-        return None;
-    }
     let named: BTreeSet<String> = String::from_utf8_lossy(log)
         .lines()
         .filter_map(|l| Some(pattern.captures(l)?.get(1)?.as_str().to_string()))
         .collect();
     let ids: BTreeSet<&str> = members.iter().filter_map(|m| m.batch().id.as_deref()).collect();
-    (!named.is_empty() && named.iter().all(|n| ids.contains(n.as_str()))).then_some(named)
+    let rest_passed = exit.is_empty() || sf.0.is_some_and(|c| exit.contains(&c));
+    (!named.is_empty() && named.iter().all(|n| ids.contains(n.as_str()))).then_some((named, rest_passed))
 }
 
 /// Take `need` tokens, or ask the jobserver for the missing ones.
