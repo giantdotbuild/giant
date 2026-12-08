@@ -1,8 +1,8 @@
 //! Starlark rules: tasks that compute their own command, inputs and outputs.
 //!
 //! A rule is a Starlark function taking a `ctx` and returning `task(...)`.
-//! Rules see the world only through `ctx` (`read`, `read_json`, `exists`, `glob`,
-//! `env`, `which`, `run`, `run_json`), and every call is recorded. The next time the task is
+//! Rules see the world only through `ctx` (`read`, `read_json`, `read_toml`, `exists`,
+//! `glob`, `env`, `which`, `run`, `run_json`), and every call is recorded. The next time the task is
 //! needed, the recorded reads are checked and the rule is skipped entirely if
 //! none changed. `run`/`run_json` results are kept in the action cache, keyed
 //! by command and input hashes, so discovery commands (`cargo metadata`,
@@ -43,6 +43,7 @@ def giant_make_ctx(name, package, attrs):
         attrs = attrs,
         read = read,
         read_json = read_json,
+        read_toml = read_toml,
         exists = exists,
         glob = glob,
         env = env,
@@ -269,6 +270,13 @@ fn primitives(builder: &mut GlobalsBuilder) {
         let text = read_file(eval, path)?;
         let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .with_context(|| format!("{path} isn't valid JSON"))?;
+        Ok(eval.heap().alloc(value))
+    }
+
+    /// A TOML file, parsed, relative to the package.
+    fn read_toml<'v>(path: &str, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        let value: serde_json::Value =
+            toml::from_str(&read_file(eval, path)?).with_context(|| format!("{path} isn't valid TOML"))?;
         Ok(eval.heap().alloc(value))
     }
 
@@ -702,6 +710,20 @@ def copy(ctx):
         assert_eq!(t.outputs, ["all.txt"]);
         assert_eq!(t.description.as_deref(), Some("copies 2 files"));
         assert!(t.rule.is_none());
+    }
+
+    #[test]
+    fn rules_read_toml() {
+        let rule = "def r(ctx):\n    p = ctx.read_toml(\"pyproject.toml\")\n    return task(run = \" \".join(p[\"project\"][\"dependencies\"]))\n";
+        let f = fixture(&[
+            ("rules/r.star", rule),
+            ("pkg/pyproject.toml", "[project]\nname = \"a\"\ndependencies = [\"httpx\", \"rich\"]\n"),
+            ("bad/pyproject.toml", "[project\n"),
+        ]);
+        let t = f.rules.expand(&Label::new("pkg".into(), "r"), &task("//rules/r.star:r", &[])).unwrap().remove(0).1;
+        assert_eq!(t.run.unwrap().steps(), [Step::Shell("httpx rich".into())]);
+        let err = f.rules.expand(&Label::new("bad".into(), "r"), &task("//rules/r.star:r", &[])).unwrap_err();
+        assert!(format!("{err:#}").contains("pyproject.toml isn't valid TOML"), "{err:#}");
     }
 
     #[test]

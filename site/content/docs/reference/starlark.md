@@ -29,6 +29,7 @@ A rule returns one `task(...)` or a list of them.
 | `ctx.attrs` | Extra fields from `giant.toml`, as a dict |
 | `ctx.read(path)` | File contents |
 | `ctx.read_json(path)` | A JSON file, parsed; a leading byte order mark is skipped |
+| `ctx.read_toml(path)` | A TOML file, parsed |
 | `ctx.exists(path)` | Whether a file exists |
 | `ctx.glob(include, exclude = [])` | Matching files, relative to the package |
 | `ctx.env(name, default = "")` | An environment variable |
