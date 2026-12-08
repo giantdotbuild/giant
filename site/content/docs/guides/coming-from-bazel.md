@@ -1,7 +1,7 @@
 +++
 title = "Coming from Bazel or Buck2"
 description = "The labels and Starlark will look familiar. The grain is coarser, and there's no sandbox."
-weight = 12
+weight = 13
 +++
 
 ## What's familiar

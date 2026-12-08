@@ -1,7 +1,7 @@
 +++
 title = "Coming from just or make"
 description = "Keep your recipes, wrap them on day one, and move them over when you want caching or parallel deps."
-weight = 11
+weight = 12
 +++
 
 ## Wrap first

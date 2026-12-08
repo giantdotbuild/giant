@@ -1,7 +1,7 @@
 +++
 title = "C and C++"
 description = "Build and test tasks for CMake and Meson projects, with compiles shared through sccache."
-weight = 5
+weight = 6
 +++
 
 ## Set it up
