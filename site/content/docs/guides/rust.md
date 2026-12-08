@@ -55,9 +55,15 @@ giant leaves compiling to cargo. It decides whether to run `cargo test -p crate`
 win is in the runs where most crates didn't change: those are skipped entirely, tests included,
 where `cargo test --workspace` would compile-check everything and run every test again.
 
-When a crate that everything depends on changes, most tasks rerun, and since each one is a
-separate `cargo` invocation they queue on cargo's lock on `target/`. Expect that to take about as
-long as `cargo test --workspace`. I'd like to improve on that, but for now that's how it is.
+When a crate that everything depends on changes, most tasks rerun. The crates that rerun share one
+[batch](@/docs/concepts/caching.md#batches), `cargo test -p a -p b ...`, so cargo builds and tests
+them in one go instead of each waiting for the lock on `target/`. Expect that to take about as
+long as `cargo test --workspace`.
+
+Each run resolves features for the crates it selects. A run that tests one crate can build a
+shared dependency with fewer features than a run that tests many, so switching between the two
+rebuilds that dependency. If that gets slow, a
+[workspace-hack crate](https://docs.rs/cargo-hakari) gives every selection the same features.
 
 ## Formatting
 

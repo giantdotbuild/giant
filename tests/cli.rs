@@ -1282,3 +1282,38 @@ fn misses_that_share_a_batch_run_as_one_command() {
     p.run(&["//...:test"]).ok();
     assert_eq!(calls(), "solo b\n");
 }
+
+#[test]
+fn cargo_tests_and_lints_of_changed_crates_batch() {
+    let manifest = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    let tasks = |name: &str| {
+        format!(
+            "[task.test]\nrule = 'cargo_test'\ncrate = '{name}'\n[task.clippy]\nrule = 'cargo_clippy'\ncrate = '{name}'\n"
+        )
+    };
+    let lib = "#[test]\nfn works() {}\n";
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
+        ("giant.toml", ""),
+        ("a/Cargo.toml", &manifest("a")),
+        ("a/src/lib.rs", lib),
+        ("a/giant.toml", &tasks("a")),
+        ("b/Cargo.toml", &manifest("b")),
+        ("b/src/lib.rs", lib),
+        ("b/giant.toml", &tasks("b")),
+    ]);
+    let commands = |args: &[&str]| -> Vec<String> {
+        let out = p.run(&[&["--events", "-"], args].concat()).ok();
+        out.stdout
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|e| e["event"] == "command")
+            .map(|e| e["command"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(commands(&["//...:test"]), ["cargo test -p a -p b"]);
+    assert_eq!(commands(&["//...:clippy"]), ["cargo clippy -p a -p b --all-targets -- -D warnings"]);
+    assert!(commands(&["//...:test"]).is_empty(), "both cached");
+    p.write("b/src/lib.rs", "#[test]\nfn still_works() {}\n");
+    assert_eq!(commands(&["//...:test"]), ["cargo test -p b"]);
+}

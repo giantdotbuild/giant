@@ -15,6 +15,10 @@ weight = 2
 
 `profile` takes `release`, `dev` (or `debug`), or the name of a custom cargo profile.
 
+`cargo_test` and `cargo_clippy` run from the cargo workspace root and
+[batch](@/docs/concepts/caching.md#batches): when several crates miss the cache at once, one
+`cargo test -p a -p b` runs instead of one cargo per crate.
+
 ```toml,name=crates/api/giant.toml
 [task.apid]
 rule = "cargo_binary"

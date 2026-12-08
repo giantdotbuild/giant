@@ -79,25 +79,27 @@ def cargo_binary(ctx):
         depfile = relpath(out + ".d"),
     )
 
-def cargo_test(ctx):
-    """Run a crate's tests; cached while the crate and its local deps are unchanged. attrs: crate."""
+def _cargo_batched(ctx, cmd, after = [], config = []):
+    """`cmd -p crate after`, run from the cargo workspace root, so the crates that
+    miss the cache together share one cargo command. config: files at that root it reads."""
     crate = ctx.attrs.get("crate", ctx.name)
     meta = _cargo_metadata(ctx)
+    root = meta["workspace_root"]
     return task(
-        description = "cargo test -p " + crate,
-        run = [["cargo", "test", "-p", crate]],
-        inputs = _cargo_inputs(meta, crate),
+        description = " ".join(cmd + ["-p", crate]),
+        run = [cmd + ["-p", crate] + after],
+        dir = relpath(root),
+        inputs = _cargo_inputs(meta, crate) + [relpath(root + "/" + f) for f in config],
+        batch = {"group": " ".join(cmd), "run": cmd, "each": ["-p", crate], "after": after},
     )
+
+def cargo_test(ctx):
+    """Run a crate's tests; cached while the crate and its local deps are unchanged. attrs: crate."""
+    return _cargo_batched(ctx, ["cargo", "test"])
 
 def cargo_clippy(ctx):
     """Lint a crate with clippy, warnings as errors; cached like cargo_test. attrs: crate."""
-    crate = ctx.attrs.get("crate", ctx.name)
-    meta = _cargo_metadata(ctx)
-    return task(
-        description = "cargo clippy -p " + crate,
-        run = [["cargo", "clippy", "-p", crate, "--all-targets", "--", "-D", "warnings"]],
-        inputs = _cargo_inputs(meta, crate) + [relpath(meta["workspace_root"] + "/" + f) for f in ["clippy.toml", ".clippy.toml"]],
-    )
+    return _cargo_batched(ctx, ["cargo", "clippy"], ["--all-targets", "--", "-D", "warnings"], ["clippy.toml", ".clippy.toml"])
 
 def go_binary(ctx):
     """Build a Go main package. attrs: package (.), out (bin/<name>)."""
