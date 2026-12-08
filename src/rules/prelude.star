@@ -313,12 +313,8 @@ def node_script(ctx):
     script = ctx.attrs.get("script", ctx.name)
     here = ctx.package
     packages = {}
-    for path in ctx.glob(["//**/package.json"], exclude = ["//**/node_modules/**"]):
-        manifest = _node_manifest(ctx, path)
-        if path.startswith("//"):
-            path = path.removeprefix("//")
-        elif here:
-            path = here + "/" + path
+    for path in _node_package_paths(ctx):
+        manifest = _node_manifest(ctx, "//" + path)
         dir = _parent(path)
         packages[manifest.get("name") or dir] = (dir, manifest)
     lock, runner = _node_lock(ctx, here)
@@ -348,11 +344,58 @@ def node_script(ctx):
         deps = deps,
     )
 
+def _node_workspace_globs(ctx, prefix, manifest):
+    """The member globs of a workspace root: `workspaces` in package.json, or the
+    `packages` list in pnpm-workspace.yaml. None when `prefix` (the directory with a
+    trailing slash, or "") isn't a workspace root."""
+    globs = manifest.get("workspaces")
+    if type(globs) == "dict":
+        globs = globs.get("packages")
+    yaml = "//" + prefix + "pnpm-workspace.yaml"
+    if not globs and ctx.exists(yaml):
+        globs, listing = [], False
+        for line in ctx.read(yaml).splitlines():
+            if line.startswith("packages:"):
+                listing = True
+            elif listing and line.strip().startswith("- "):
+                globs.append(line.strip()[2:].split(" #")[0].strip().strip("'\""))
+            elif listing and line.strip() and not line.startswith((" ", "\t", "#")):
+                break
+    return globs or None
+
+def _ws(ctx, path):
+    """A path ctx.glob returned, made workspace-relative."""
+    if path.startswith("//"):
+        return path.removeprefix("//")
+    return ctx.package + "/" + path if ctx.package else path
+
+def _node_package_paths(ctx):
+    """Workspace-relative paths of the package.json files that are workspace roots,
+    workspace members, or not under a workspace root. Others, like templates and
+    fixtures, aren't packages."""
+    paths = [_ws(ctx, p) for p in ctx.glob(["//**/package.json"], exclude = ["//**/node_modules/**"])]
+    members = {}
+    for path in paths:
+        prefix = path.removesuffix("package.json")
+        globs = _node_workspace_globs(ctx, prefix, _node_manifest(ctx, "//" + path))
+        if globs != None:
+            include = ["//" + prefix + g.removesuffix("/") + "/package.json" for g in globs if not g.startswith("!")]
+            exclude = ["//" + prefix + g[1:] for g in globs if g.startswith("!")] + ["//**/node_modules/**"]
+            members[_parent(path)] = {_parent(_ws(ctx, m)): True for m in ctx.glob(include, exclude = exclude)}
+    # Outside in, so a member of a workspace that isn't kept isn't either.
+    kept = {}
+    for path in sorted(paths, key = lambda p: p.count("/")):
+        dir = _parent(path)
+        above = [r for r in members if r != dir and (r == "" or dir.startswith(r + "/"))]
+        nearest = max(above, key = len) if above else None
+        kept[dir] = nearest == None or (kept[nearest] and dir in members[nearest])
+    return [p for p in paths if kept[_parent(p)]]
+
 def discover_node(ctx):
     """A task per package.json script, run with the package manager whose lock file is
     nearest. Builds that name their outputs, tests, lints and type checks are cached."""
     found = {}
-    for path in ctx.glob(["**/package.json"], exclude = ["**/node_modules/**"]):
+    for path in _node_package_paths(ctx):
         dir = _parent(path)
         manifest = _node_manifest(ctx, path)
         runner = _node_lock(ctx, dir)[1]

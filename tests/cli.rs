@@ -1628,3 +1628,31 @@ fn node_scripts_are_cached_on_their_package_and_local_deps() {
     assert_eq!(calls(), "");
     assert_eq!(p.read("lib/dist/index.js"), "built\n");
 }
+
+#[test]
+fn node_discovery_keeps_to_workspace_members() {
+    let scripts = r#"{"scripts": {"dev": "vite"}}"#;
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("pnpm-lock.yaml", ""),
+        (
+            "pnpm-workspace.yaml",
+            "packages:\n  - 'apps/*'\n  - tools\n  - \"!**/fixtures/**\" # not ours\nonlyBuiltDependencies:\n  - esbuild\n",
+        ),
+        ("package.json", r#"{"name": "root"}"#),
+        ("apps/web/package.json", scripts),
+        ("apps/web/fixtures/f/package.json", scripts),
+        ("templates/t/package.json", scripts),
+        // A member that is a workspace of its own, with npm.
+        ("tools/package.json", r#"{"workspaces": {"packages": ["cli"]}}"#),
+        ("tools/package-lock.json", "{}"),
+        ("tools/cli/package.json", scripts),
+        ("tools/examples/e/package.json", scripts),
+    ]);
+    p.run(&["init", "node"]).ok();
+    let found: Vec<_> = ["apps/web", "apps/web/fixtures/f", "templates/t", "tools/cli", "tools/examples/e"]
+        .into_iter()
+        .filter(|d| p.root().join(d).join("giant.toml").exists())
+        .collect();
+    assert_eq!(found, ["apps/web", "tools/cli"]);
+}

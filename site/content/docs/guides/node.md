@@ -15,7 +15,9 @@ added //packages/ui:dev
 ```
 
 Every `package.json` script becomes a task, run with the package manager whose lock file is
-nearest. `build`, `test`, `lint`, `typecheck` and `check` are cached:
+nearest. In a workspace (`workspaces` in `package.json`, or `pnpm-workspace.yaml`) only
+members get tasks, so templates and test fixtures are left out.
+`build`, `test`, `lint`, `typecheck` and `check` are cached:
 
 ```toml,name=packages/app/giant.toml
 [task]
