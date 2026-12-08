@@ -268,28 +268,110 @@ def discover_go(ctx):
 
 _NODE_LOCKS = [("pnpm-lock.yaml", "pnpm run"), ("yarn.lock", "yarn"), ("bun.lock", "bun run"), ("bun.lockb", "bun run"), ("package-lock.json", "npm run")]
 
-def _node_runner(ctx, dir):
-    """The runner for the lock file nearest to `dir`, looking up to the root."""
+# Scripts whose result only depends on the package's files, so they can be cached.
+_NODE_CACHED = ["build", "test", "lint", "typecheck", "type-check", "check"]
+
+# Directories a package's entry points name that a build writes.
+_NODE_OUTPUTS = ["dist", "lib", "build", "out", "es", "esm", "cjs", "types"]
+
+def _node_lock(ctx, dir):
+    """The lock file nearest to workspace-relative `dir`, looking up to the root, and its runner."""
     for _ in range(len(dir.split("/")) + 1):
         for lock, tool in _NODE_LOCKS:
-            if ctx.exists(dir + "/" + lock if dir else lock):
-                return tool
+            path = dir + "/" + lock if dir else lock
+            if ctx.exists("//" + path):
+                return path, tool
         if not dir:
             break
         dir = _parent(dir)
-    return "npm run"
+    return None, "npm run"
+
+def _node_manifest(ctx, path):
+    # Node accepts a byte order mark at the start; json.decode doesn't.
+    return json.decode(ctx.read(path).removeprefix("﻿"))
+
+def _node_outputs(manifest):
+    """Build output directories, from the paths the manifest's entry points name."""
+    todo = [manifest.get(k) for k in ["main", "module", "types", "typings", "bin", "exports", "files"]]
+    paths = []
+    for _ in range(1000):
+        if not todo:
+            break
+        v = todo.pop()
+        if type(v) == "string":
+            paths.append(v)
+        elif type(v) == "list":
+            todo.extend(v)
+        elif type(v) == "dict":
+            todo.extend(v.values())
+    dirs = {p.removeprefix("./").split("/")[0]: True for p in paths}
+    return [d for d in _NODE_OUTPUTS if d in dirs]
+
+def node_script(ctx):
+    """Run a package.json script, cached on the package's files, the lock file and
+    the local packages it depends on, after their builds. attrs: script (task name), outputs."""
+    script = ctx.attrs.get("script", ctx.name)
+    here = ctx.package
+    packages = {}
+    for path in ctx.glob(["//**/package.json"], exclude = ["//**/node_modules/**"]):
+        manifest = _node_manifest(ctx, path)
+        if path.startswith("//"):
+            path = path.removeprefix("//")
+        elif here:
+            path = here + "/" + path
+        dir = _parent(path)
+        packages[manifest.get("name") or dir] = (dir, manifest)
+    lock, runner = _node_lock(ctx, here)
+    inputs = ["**"] + (["//" + lock] if lock else [])
+    deps = []
+    queue = [_node_manifest(ctx, "package.json")]
+    seen = {}
+    for i in range(len(packages) + 1):
+        if i == len(queue):
+            break
+        m = queue[i]
+        for key in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]:
+            for name in m.get(key) or {}:
+                if name in packages and name not in seen:
+                    seen[name] = True
+                    dir, dep = packages[name]
+                    inputs.append("//" + dir + "/**")
+                    if "build" in (dep.get("scripts") or {}):
+                        deps.append("//{}:build".format(dir))
+                    queue.append(dep)
+    cmd = runner + " " + script
+    return task(
+        description = cmd,
+        run = cmd,
+        inputs = inputs,
+        outputs = ctx.attrs.get("outputs", []),
+        deps = deps,
+    )
 
 def discover_node(ctx):
-    """A task per package.json script, run with the package manager whose lock file is nearest."""
+    """A task per package.json script, run with the package manager whose lock file is
+    nearest. Builds that name their outputs, tests, lints and type checks are cached."""
     found = {}
     for path in ctx.glob(["**/package.json"], exclude = ["**/node_modules/**"]):
         dir = _parent(path)
-        runner = _node_runner(ctx, dir)
-        # Node accepts a byte order mark at the start; json.decode doesn't.
-        scripts = json.decode(ctx.read(path).removeprefix("\ufeff")).get("scripts") or {}
-        for script in scripts:
+        manifest = _node_manifest(ctx, path)
+        runner = _node_lock(ctx, dir)[1]
+        for script in manifest.get("scripts") or {}:
             name = script.replace(":", "-")
-            if not (" " in name or "/" in name or "#" in name):
+            if " " in name or "/" in name or "#" in name:
+                continue
+            outputs = []
+            if script == "build":
+                # A directory holding files git doesn't ignore is source, not output.
+                kept = ctx.glob([_under(dir)])
+                prefix = dir + "/" if dir else ""
+                outputs = [d for d in _node_outputs(manifest) if not [f for f in kept if f.startswith(prefix + d + "/")]]
+            if script in _NODE_CACHED and (script != "build" or outputs):
+                entry = {"rule": "node_script"}
+                if outputs:
+                    entry["outputs"] = outputs
+                _add(found, dir, name, entry)
+            else:
                 _add(found, dir, name, runner + " " + script)
     return found
 

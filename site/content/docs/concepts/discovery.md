@@ -13,7 +13,7 @@ tasks they find, creating a `giant.toml` in each package that needs one.
 |---|---|
 | `cargo` | per crate: a `cargo_binary` task per binary, `test` (with nextest, if `cargo-nextest` is installed) and `lint`; and root `test` and `lint` that run every crate's, when the root isn't a crate itself |
 | `go` | a `go_binary` task per main package, and `test` per module |
-| `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file |
+| `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file; builds, tests, lints and type checks are cached |
 | `docker` | an `image` task per Dockerfile, depending on the binaries it copies in |
 | `nix` | a `nix-<package>` task per flake package for this system, if `nix` is installed |
 

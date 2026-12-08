@@ -1571,3 +1571,60 @@ fn go_binaries_of_a_module_build_as_one_command() {
     assert_eq!(commands(), ["go build -o cmd/b/bin/b ./cmd/b"]);
     assert_eq!(run("cmd/b/bin/b"), "one b2\n");
 }
+
+#[test]
+fn node_scripts_are_cached_on_their_package_and_local_deps() {
+    let pkg = |name: &str, extra: &str| {
+        format!(
+            r#"{{"name": "{name}", "main": "dist/index.js", "scripts": {{"build": "b", "test": "t", "dev": "d", "lint:fix": "f"}}{extra}}}"#
+        )
+    };
+    // The fake pnpm records the script it runs, and a build writes dist/.
+    let fake = "#!/bin/sh\necho \"${PWD##*/} $2\" >> \"$GIANT_ROOT/calls\"\n[ \"$2\" = build ] && mkdir -p dist && echo built > dist/index.js\nexit 0\n";
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("pnpm-lock.yaml", ""),
+        (".gitignore", "dist\n"),
+        ("lib/package.json", &pkg("lib", r#", "types": "types/index.d.ts""#)),
+        // Committed, so source rather than build output.
+        ("lib/types/index.d.ts", ""),
+        // Ignored, so still output even though it exists already.
+        ("lib/dist/old.js", ""),
+        ("lib/src/a.js", "1"),
+        ("app/package.json", &pkg("app", r#", "dependencies": {"lib": "workspace:*"}"#)),
+        ("app/src/a.js", "1"),
+        ("bin/pnpm", fake),
+    ]);
+    let bin = p.root().join("bin");
+    fs::set_permissions(bin.join("pnpm"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| Run::from(p.cmd(args).env("PATH", &path).output().unwrap()).ok();
+    let calls = || {
+        let c = fs::read_to_string(p.root().join("calls")).unwrap_or_default();
+        let _ = fs::remove_file(p.root().join("calls"));
+        c
+    };
+    run(&["init", "node"]);
+    let toml = p.read("app/giant.toml");
+    assert!(toml.contains("[task.build]\nrule = \"node_script\"\noutputs = [\"dist\"]"), "{toml}");
+    assert!(toml.contains("[task.test]\nrule = \"node_script\""), "{toml}");
+    assert!(p.read("lib/giant.toml").contains("outputs = [\"dist\"]\n"), "{}", p.read("lib/giant.toml"));
+    assert!(toml.contains("dev = \"pnpm run dev\"") && toml.contains("lint-fix = \"pnpm run lint:fix\""), "{toml}");
+    // app's test runs after lib's build, and both are cached.
+    run(&["//app:test"]);
+    assert_eq!(calls(), "lib build\napp test\n");
+    run(&["//app:test"]);
+    assert_eq!(calls(), "");
+    // A change to lib reruns its build and app's test; one to app only app's test.
+    p.write("lib/src/a.js", "2");
+    run(&["//app:test"]);
+    assert_eq!(calls(), "lib build\napp test\n");
+    p.write("app/src/a.js", "2");
+    run(&["//app:test"]);
+    assert_eq!(calls(), "app test\n");
+    // A build's outputs come back from the cache.
+    fs::remove_dir_all(p.root().join("lib/dist")).unwrap();
+    run(&["//lib:build"]);
+    assert_eq!(calls(), "");
+    assert_eq!(p.read("lib/dist/index.js"), "built\n");
+}

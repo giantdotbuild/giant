@@ -12,6 +12,7 @@ weight = 2
 | `cargo_test` | `crate` (task name), `runner` (`cargo`) | `cargo test -p crate --no-fail-fast`, with the same inputs. With `runner = "nextest"`, `cargo nextest run -p crate --no-tests=pass --no-fail-fast`, which skips doctests and runs every test binary in parallel. A failed batch reads the failing tests and build errors from the output instead of rerunning each crate |
 | `cargo_clippy` | `crate` (task name) | `cargo clippy -p crate --all-targets --keep-going -- -D warnings`, with the same inputs plus `clippy.toml`. A failed batch reads the failing crates from the output |
 | `go_binary` | `package` (`.`), `out` (`bin/<task name>`) | `go build -o out package`. Inputs: the files of every package it imports from your module or from modules `replace`d by a directory in the workspace, plus their `go.mod` and `go.sum`, and `go.work`. Binaries of one module that need building [batch](@/docs/concepts/caching.md#batches) into one `go build`, unless `package` or `out` is set |
+| `node_script` | `script` (task name), `outputs` | Runs a `package.json` script with the package manager whose lock file is nearest. Inputs: the package's files, the lock file, and the files of every local package it depends on. It runs after those packages' `build` scripts. |
 
 `profile` takes `release`, `dev` (or `debug`), or the name of a custom cargo profile.
 
@@ -35,7 +36,7 @@ Run by `giant init`, in this order.
 |---|---|---|
 | `cargo` | `Cargo.toml` | per crate: a `cargo_binary` task per binary, `test` and `lint`; root `test` and `lint` running every crate's, unless the root is a crate |
 | `go` | `go.mod` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
-| `node` | `package.json` | a task per script, with npm, pnpm, yarn or bun depending on the lock file |
+| `node` | `package.json` | a task per script, with npm, pnpm, yarn or bun depending on the lock file. `test`, `lint`, `typecheck` and `check` use `node_script`, and so does `build` when the entry points name a build directory like `dist`, which becomes its output |
 | `docker` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | an `image` task running `docker build`, depending on the cargo and Go binaries it copies in |
 | `nix` | `flake.nix` | a `nix-<package>` task per package for this system, running `nix build .#<package>`, if `nix` is installed |
 

@@ -1,7 +1,7 @@
 +++
 title = "Writing a rule"
 description = "A rule is a Starlark function that gets a ctx and returns tasks. A discoverer is one that returns tasks for giant init to write."
-weight = 6
+weight = 7
 +++
 
 ## A first rule
