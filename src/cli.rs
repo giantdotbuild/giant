@@ -32,6 +32,9 @@ struct Cli {
     /// Ignore the cache and run everything
     #[arg(short, long, global = true)]
     force: bool,
+    /// Run cached tasks anyway and fail those whose outputs differ from the cache
+    #[arg(long, global = true, conflicts_with = "force")]
+    verify: bool,
     /// Keep going after a failure, running tasks that don't depend on it
     #[arg(short, long, global = true)]
     keep_going: bool,
@@ -392,7 +395,7 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, mut jobs: Vec<Job>) -> R
         let style = Style::detect();
         for (j, decided) in jobs.iter().zip(reruns(ws, plan, &jobs)?) {
             let kind = match decided {
-                Some((_, rerun)) if rerun || cli.force => " (will run)".to_string(),
+                Some((_, rerun)) if rerun || cli.force || cli.verify => " (will run)".to_string(),
                 Some(_) => style.cyan(" (cache hit)"),
                 None => String::new(),
             };
@@ -445,6 +448,7 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, mut jobs: Vec<Job>) -> R
         bus: bus.clone(),
         state_dir: ws.state_dir(),
         force: cli.force,
+        verify: cli.verify,
         jobserver: jobserver::Client::new(opts.jobs.max(1)).context("creating the jobserver")?,
     };
     let code = exec::run(plan, jobs, ctx, &opts);

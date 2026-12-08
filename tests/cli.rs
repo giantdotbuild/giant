@@ -2053,3 +2053,25 @@ fn gradle_builds_share_giant_s_cache_server() {
     assert!(p.read("android/giant.toml").contains("[task.test]"));
     assert!(p.read("backend/giant.toml").contains("[task.build]"));
 }
+
+#[test]
+fn verify_reruns_cached_tasks_and_catches_undeclared_inputs() {
+    let p = Project::new(&[
+        ("giant.toml", "[task.gen]\nrun = 'cat src/a hidden > out'\ninputs = ['src/**']\noutputs = ['out']\n"),
+        ("src/a", "a\n"),
+        ("hidden", "1\n"),
+    ]);
+    p.run(&["gen"]).ok();
+    // `hidden` isn't an input, so changing it leaves a stale hit.
+    p.write("hidden", "2\n");
+    assert!(p.run(&["gen"]).ok().all().contains("up to date"));
+    assert_eq!(p.read("out"), "a\n1\n");
+    // --verify runs it anyway and finds the outputs differ.
+    let out = p.run(&["--verify", "gen"]);
+    assert_ne!(out.code, 0, "{}", out.all());
+    assert!(out.all().contains("out") && out.all().contains("differ"), "{}", out.all());
+    assert_eq!(p.read("out"), "a\n2\n");
+    // The fresh result replaced the stale one, so the next check passes.
+    let out = p.run(&["--verify", "gen"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+}

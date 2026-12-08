@@ -165,6 +165,17 @@ declare can get a stale hit. When unsure, declare a whole directory, or use a
 `giant why <task>` tells you what would make a task run, and `giant log <task>` shows the last
 run's output, even after a cache hit.
 
+To catch a missing input, run with `--verify`, say in a nightly CI job. Tasks that would be cache
+hits run anyway, and a task whose outputs differ from what the cache has fails, naming the files:
+
+```console
+$ giant --verify //...
+✗ gen outputs differ from the cached result: out
+```
+
+A difference means the task read something its key doesn't cover, or its output isn't
+deterministic, like a timestamp in a file. The fresh result replaces the cached one either way.
+
 Some tasks depend on things no file captures: integration tests against a live service, or tests
 that are flaky. A cached pass hides them until their inputs change, so turn caching off for those:
 

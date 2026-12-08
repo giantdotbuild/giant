@@ -36,6 +36,8 @@ pub struct Ctx {
     pub state_dir: PathBuf,
     /// Ignore cache hits and run everything.
     pub force: bool,
+    /// Run cache hits anyway and fail the ones whose outputs differ from the cache.
+    pub verify: bool,
     /// Shared with the tools tasks run (`make`, `cargo`), holding `-j` tokens.
     pub jobserver: jobserver::Client,
 }
@@ -75,6 +77,8 @@ enum State {
 struct Miss {
     parts: KeyParts,
     key: String,
+    /// With `--verify`, the cached result the run has to reproduce.
+    expected: Option<ActionResult>,
 }
 
 /// A task waiting for its batch to run.
@@ -398,13 +402,16 @@ fn check(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>) -> Result<Check> 
     let key = parts.key();
     let last = LastRun::load(&ctx.state_dir, &job.label);
 
+    let mut expected = None;
     if !ctx.force {
         let read = last.as_ref().and_then(|l| l.read.clone());
         let hit = ctx.store.get_action(&key).map(|r| (r, false)).or_else(|| {
             let narrowed = parts.narrowed(read.as_ref()?).key();
             ctx.store.get_action(&narrowed).map(|r| (r, true))
         });
-        if let Some((result, narrowed)) = hit {
+        if ctx.verify {
+            expected = hit.map(|(result, _)| result);
+        } else if let Some((result, narrowed)) = hit {
             let restored = restore(ctx, job, &spec.outputs, &result)?;
             ctx.bus.emit(Event::CacheHit { task: task.clone(), key: key.clone(), restored, narrowed });
             let digest = result.output_digest();
@@ -419,6 +426,7 @@ fn check(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>) -> Result<Check> 
     }
 
     let reasons = match (&last, ctx.force) {
+        _ if expected.is_some() => vec!["verifying the cached result".to_string()],
         (_, true) => vec!["forced".to_string()],
         (None, false) => vec!["no previous run".to_string()],
         (Some(l), false) => {
@@ -428,10 +436,11 @@ fn check(ctx: &Ctx, job: &Job, deps: BTreeMap<String, String>) -> Result<Check> 
     };
     ctx.bus.emit(Event::CacheMiss { task, key: key.clone(), reasons });
 
-    let miss = Miss { parts, key };
+    let verifying = expected.is_some();
+    let miss = Miss { parts, key, expected };
     match &spec.exists {
         // Found elsewhere counts as a run that produced nothing, so it's stored like one.
-        Some(check) if !ctx.force && exists(job, check, &miss.key)? => {
+        Some(check) if !ctx.force && !verifying && exists(job, check, &miss.key)? => {
             Ok(Check::Done(Status::Exists, store(ctx, job, miss, &[], 0)?))
         }
         _ => Ok(Check::Miss(Box::new(miss))),
@@ -447,7 +456,7 @@ fn run_alone(ctx: &Ctx, job: &Job, io: Io, log: &Mutex<Vec<u8>>, miss: Miss) -> 
 }
 
 /// Store the result of a run under the task's key, returning its output digest.
-fn store(ctx: &Ctx, job: &Job, Miss { parts, key }: Miss, log: &[u8], duration_ms: u64) -> Result<String> {
+fn store(ctx: &Ctx, job: &Job, Miss { parts, key, expected }: Miss, log: &[u8], duration_ms: u64) -> Result<String> {
     let spec = job.cache.as_ref().expect("only cached tasks miss");
     let outputs = collect_outputs(&ctx.store, &job.root, &spec.outputs)?;
     let log = if log.is_empty() { None } else { Some(ctx.store.put_bytes(log)?) };
@@ -464,6 +473,16 @@ fn store(ctx: &Ctx, job: &Job, Miss { parts, key }: Miss, log: &[u8], duration_m
     let digest = result.output_digest();
     LastRun { label: job.label.to_string(), key, output_digest: digest.clone(), parts, read, log }
         .save(&ctx.state_dir, &job.label)?;
+    if let Some(old) = expected.filter(|old| old.output_digest() != digest) {
+        fn hashes(r: &ActionResult) -> BTreeMap<&str, &str> {
+            r.outputs.iter().map(|o| (o.path.as_str(), o.hash.as_str())).collect()
+        }
+        let (old, new) = (hashes(&old), hashes(&result));
+        let differ: BTreeSet<&str> =
+            old.keys().chain(new.keys()).filter(|p| old.get(*p) != new.get(*p)).copied().collect();
+        let differ: Vec<&str> = differ.into_iter().collect();
+        bail!("outputs differ from the cached result: {}", differ.join(", "));
+    }
     Ok(digest)
 }
 

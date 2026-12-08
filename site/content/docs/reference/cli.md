@@ -49,6 +49,7 @@ plus the end of each failing task's output, so logs stay short; `giant log <task
 |---|---|
 | `-j, --jobs N` | Parallelism (default: CPUs, or `[workspace] jobs`). Shared with the tools tasks run, through a jobserver |
 | `-f, --force` | Ignore cache hits |
+| `--verify` | Run cache hits anyway; fail tasks whose outputs differ from the cache |
 | `-k, --keep-going` | After a failure, keep running tasks that don't depend on it |
 | `-n, --dry-run` | Print the tasks and their commands, and whether each is a cache hit or will run |
 | `-y, --yes` | Answer yes to `confirm` questions |
