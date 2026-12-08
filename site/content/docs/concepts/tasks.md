@@ -98,7 +98,8 @@ deps = ["gen", "//libs/auth:build", "migrate up"]
 ```
 
 That's a task in this package, one in another package (see [labels](@/docs/concepts/labels.md)),
-and a task with an argument. Tasks named on the command line run in the order you give them.
+and a task with an argument. Tasks named on the command line run in the order you give them. To
+run several side by side, give one task `deps` on all of them.
 
 ## Environment
 

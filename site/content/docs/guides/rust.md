@@ -58,7 +58,8 @@ where `cargo test --workspace` would compile-check everything and run every test
 When a crate that everything depends on changes, most tasks rerun. The crates that rerun share one
 [batch](@/docs/concepts/caching.md#batches), `cargo test -p a -p b ...`, so cargo builds and tests
 them in one go instead of each waiting for the lock on `target/`. Expect that to take about as
-long as `cargo test --workspace`.
+long as `cargo test --workspace`. When the batch fails, giant reads the failing crates from the
+output, and the rest pass without running again.
 
 Each run resolves features for the crates it selects. A run that tests one crate can build a
 shared dependency with fewer features than a run that tests many, so switching between the two
