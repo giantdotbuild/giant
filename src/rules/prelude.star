@@ -109,6 +109,13 @@ _NEXTEST_FAILED = {
     "exit": [100],
 }
 
+# cargo test exits 101 whether tests failed or the build did, and it has no
+# --keep-going: after a build error, no tests ran.
+_CARGO_TEST_FAILED = {
+    "pattern": r"^error: (?:test|doctest) failed, to rerun pass `-p ([^`\s]+)|" + _CARGO_BUILD_FAILED,
+    "stopped": _CARGO_BUILD_FAILED,
+}
+
 def cargo_test(ctx):
     """Run a crate's tests; cached while the crate and its local deps are unchanged.
     attrs: crate, runner ("cargo", or "nextest" for cargo-nextest, which skips doctests)."""
@@ -118,7 +125,7 @@ def cargo_test(ctx):
         return _cargo_batched(ctx, ["cargo", "nextest", "run"], after, [".config/nextest.toml"], _NEXTEST_FAILED)
     if runner != "cargo":
         fail("`runner` is \"cargo\" or \"nextest\", not \"{}\"".format(runner))
-    return _cargo_batched(ctx, ["cargo", "test"])
+    return _cargo_batched(ctx, ["cargo", "test"], ["--no-fail-fast"], failed = _CARGO_TEST_FAILED)
 
 def cargo_clippy(ctx):
     """Lint a crate with clippy, warnings as errors; cached like cargo_test. attrs: crate."""

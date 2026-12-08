@@ -1330,11 +1330,11 @@ fn cargo_tests_and_lints_of_changed_crates_batch() {
             .map(|e| e["command"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(commands(&["//...:test"]), ["cargo test -p a -p b"]);
+    assert_eq!(commands(&["//...:test"]), ["cargo test -p a -p b --no-fail-fast"]);
     assert_eq!(commands(&["//...:clippy"]), ["cargo clippy -p a -p b --all-targets --keep-going -- -D warnings"]);
     assert!(commands(&["//...:test"]).is_empty(), "both cached");
     p.write("b/src/lib.rs", "#[test]\nfn still_works() {}\n");
-    assert_eq!(commands(&["//...:test"]), ["cargo test -p b"]);
+    assert_eq!(commands(&["//...:test"]), ["cargo test -p b --no-fail-fast"]);
     // A lint in a fails it alone: b passes in the batch without running again.
     p.write("a/src/lib.rs", "pub fn f() {\n    let unused = 1;\n}\n");
     p.write("b/src/lib.rs", "pub fn g() {}\n");
@@ -1342,6 +1342,20 @@ fn cargo_tests_and_lints_of_changed_crates_batch() {
     assert_ne!(out.code, 0);
     assert_eq!(out.stdout.matches("\"event\":\"command\"").count(), 1, "{}", out.stderr);
     assert!(commands(&["//b:clippy"]).is_empty(), "b passed");
+    // The same for a failing test, and for a build error, after which b's tests never ran.
+    let failing = |a: &str, b: &str| {
+        p.write("a/src/lib.rs", a);
+        p.write("b/src/lib.rs", b);
+        let out = p.run(&["--events", "-", "//...:test"]);
+        assert_ne!(out.code, 0);
+        (out.stdout.matches("\"event\":\"command\"").count(), out.stderr)
+    };
+    let (n, stderr) = failing("#[test]\nfn fails() {\n    panic!()\n}\n", "#[test]\nfn passes() {}\n");
+    assert_eq!(n, 1, "{stderr}");
+    assert!(commands(&["//b:test"]).is_empty(), "b passed");
+    let (n, stderr) = failing("#[test]\nfn broken() {\n    let _: u8 = \"\";\n}\n", "#[test]\nfn passes_again() {}\n");
+    assert_eq!(n, 2, "b runs again: {stderr}");
+    assert!(stderr.contains("✗ a:test") && !stderr.contains("✗ b:test"), "{stderr}");
 }
 
 #[test]
