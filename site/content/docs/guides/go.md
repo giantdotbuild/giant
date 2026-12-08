@@ -35,6 +35,11 @@ cmd/worker:worker: will run
 The binary goes to `bin/<task name>` in the package (`out` changes it), and is restored from the
 cache like any output.
 
+When several binaries of a module need building, they share one
+[batch](@/docs/concepts/caching.md#batches): a single `go build` for all of them, so the packages
+they share compile once. Each binary still ends up in its own package's `bin/`. A task that sets
+`package` or `out` builds on its own.
+
 ## go build and -j
 
 `go build` runs its own compilers in parallel and doesn't take part in make's jobserver. If

@@ -133,6 +133,13 @@ def cargo_clippy(ctx):
     failed = {"pattern": _CARGO_BUILD_FAILED, "exit": [101]}
     return _cargo_batched(ctx, ["cargo", "clippy"], after, ["clippy.toml", ".clippy.toml"], failed)
 
+# Builds the main packages it's given in one go, then moves each binary to
+# bin/ in its package. go names a binary after its directory.
+_GO_BUILD_BATCH = """d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+go build -o "$d/" "$@" || exit
+for p; do mkdir -p "$p/bin" && mv "$d/${p##*/}" "$p/bin/"; done"""
+
 def go_binary(ctx):
     """Build a Go main package. attrs: package (.), out (bin/<name>)."""
     pkg = ctx.attrs.get("package", ".")
@@ -158,11 +165,20 @@ def go_binary(ctx):
             gosum = _parent(gomod) + "/go.sum"
             if ctx.exists(gosum):
                 inputs.append(relpath(gosum))
+    main = listed[-1]
+    moddir = (main.get("Module") or {}).get("Dir", "")
+    within = main["Dir"].removeprefix(moddir + "/")
+    if pkg != "." or "out" in ctx.attrs or within == main["Dir"] or within.rsplit("/", 1)[-1] != ctx.name:
+        return task(description = "go build " + pkg, run = [["go", "build", "-o", out, pkg]], inputs = inputs, outputs = [out])
+
+    # Binaries of one module batch from its root, so shared packages compile once.
     return task(
         description = "go build " + pkg,
-        run = [["go", "build", "-o", out, pkg]],
+        run = [["go", "build", "-o", within + "/" + out, "./" + within]],
+        dir = relpath(moddir),
         inputs = inputs,
         outputs = [out],
+        batch = {"group": "go build", "run": ["sh", "-c", _GO_BUILD_BATCH, "sh"], "each": ["./" + within]},
     )
 
 # Discoverers, run by `giant init`. Each gets a `ctx` for the workspace root

@@ -1508,3 +1508,47 @@ fn a_batch_failed_pattern_needs_an_id_and_a_capture() {
     assert!(err("id = 't', failed = { pattern = '(' }").contains("`batch.failed` pattern"));
     Project::new(&[("giant.toml", &task("id = 't', failed = { pattern = '(x)', exit = [1] }"))]).run(&["t"]).ok();
 }
+
+#[test]
+fn go_binaries_of_a_module_build_as_one_command() {
+    if !std::env::split_paths(&std::env::var_os("PATH").unwrap()).any(|d| d.join("go").is_file()) {
+        eprintln!("skipped: no go on PATH");
+        return;
+    }
+    let main = |v: &str| {
+        format!(
+            "package main\nimport (\"fmt\"; \"example.com/m/lib\")\nfunc main() {{ fmt.Println(lib.V, \"{v}\") }}\n"
+        )
+    };
+    let p = Project::new(&[
+        ("giant.toml", "[task.bins]\ndeps = ['//cmd/a:a', '//cmd/b:b']\n"),
+        ("go.mod", "module example.com/m\ngo 1.22\n"),
+        ("lib/lib.go", "package lib\nconst V = \"one\"\n"),
+        ("cmd/a/giant.toml", "[task.a]\nrule = 'go_binary'\n"),
+        ("cmd/a/main.go", &main("a")),
+        ("cmd/b/giant.toml", "[task.b]\nrule = 'go_binary'\n"),
+        ("cmd/b/main.go", &main("b")),
+    ]);
+    let commands = || -> Vec<String> {
+        let out = Run::from(p.cmd(&["--events", "-", "bins"]).env("CGO_ENABLED", "0").output().unwrap()).ok();
+        out.stdout
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|e| e["event"] == "command")
+            .map(|e| e["command"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let run = |bin: &str| String::from_utf8(Command::new(p.root().join(bin)).output().unwrap().stdout).unwrap();
+    // One go build for both, each binary in its own package's bin/.
+    let batch = commands();
+    assert!(batch.len() == 1 && batch[0].ends_with(" sh ./cmd/a ./cmd/b"), "{batch:?}");
+    assert_eq!(run("cmd/a/bin/a"), "one a\n");
+    assert_eq!(run("cmd/b/bin/b"), "one b\n");
+    fs::remove_dir_all(p.root().join("cmd/a/bin")).unwrap();
+    assert!(commands().is_empty(), "restored from the cache");
+    assert_eq!(run("cmd/a/bin/a"), "one a\n");
+    // One changed: its own command.
+    p.write("cmd/b/main.go", &main("b2"));
+    assert_eq!(commands(), ["go build -o cmd/b/bin/b ./cmd/b"]);
+    assert_eq!(run("cmd/b/bin/b"), "one b2\n");
+}
