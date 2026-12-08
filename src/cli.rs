@@ -10,7 +10,7 @@ use crate::events::{self, Bus};
 use crate::exec;
 use crate::job::{Job, LastRun};
 use crate::label::{self, Label, TaskRef};
-use crate::plan::Plan;
+use crate::plan::{Plan, Request};
 use crate::query;
 use crate::relpath::RelPath;
 use crate::ui::{self, Style, Verbosity};
@@ -309,7 +309,7 @@ pub fn main() -> Result<i32> {
                     return Ok(0);
                 }
                 let requests: Vec<_> = labels.into_iter().map(|l| (l, Vec::new())).collect();
-                execute(&cli, &ws, &requests)
+                execute(&cli, &ws, &[requests])
             } else {
                 for l in labels {
                     println!("{l}");
@@ -337,7 +337,7 @@ fn package_only(ws: &Workspace, ctx: &RelPath, words: &[String]) -> Result<Optio
 /// takes as many words as it accepts; one that doesn't is followed by more
 /// task names, or takes the remaining words as positional arguments if the
 /// next word isn't a task. `--` ends the task list.
-fn parse_requests(ws: &Workspace, ctx: &RelPath, words: &[String]) -> Result<Vec<(Label, Vec<String>)>> {
+fn parse_requests(ws: &Workspace, ctx: &RelPath, words: &[String]) -> Result<Vec<Vec<Request>>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < words.len() {
@@ -363,7 +363,7 @@ fn parse_requests(ws: &Workspace, ctx: &RelPath, words: &[String]) -> Result<Vec
             i = words.len();
             rest.to_vec()
         };
-        out.extend(labels.into_iter().map(|l| (l, taken.clone())));
+        out.push(labels.into_iter().map(|l| (l, taken.clone())).collect());
     }
     Ok(out)
 }
@@ -376,13 +376,13 @@ fn is_task(ws: &Workspace, ctx: &RelPath, word: &str) -> bool {
     resolve(ws, ctx, word).is_ok()
 }
 
-fn prepare(ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Result<(Plan, Vec<Job>)> {
+fn prepare(ws: &Workspace, requests: &[Vec<Request>]) -> Result<(Plan, Vec<Job>)> {
     let plan = Plan::build(ws, requests)?;
     let jobs = plan.nodes.iter().map(|n| Job::from_node(ws, n)).collect::<Result<Vec<_>>>()?;
     Ok((plan, jobs))
 }
 
-fn execute(cli: &Cli, ws: &Workspace, requests: &[(Label, Vec<String>)]) -> Result<i32> {
+fn execute(cli: &Cli, ws: &Workspace, requests: &[Vec<Request>]) -> Result<i32> {
     let (plan, jobs) = prepare(ws, requests)?;
     execute_plan(cli, ws, &plan, jobs)
 }
@@ -612,7 +612,7 @@ fn resolve_one(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<Label> {
 
 fn why(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {
     let label = resolve_one(ws, ctx, task)?;
-    let plan = Plan::build(ws, &[(label, Vec::new())])?;
+    let plan = Plan::build(ws, &[vec![(label, Vec::new())]])?;
     let hasher = ws.hasher();
     let store = ws.store();
     let style = Style::detect();

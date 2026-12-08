@@ -33,8 +33,9 @@ fn all_labels(ws: &Workspace) -> Result<Vec<Label>> {
         .collect())
 }
 
-fn requests(labels: &[Label]) -> Vec<(Label, Vec<String>)> {
-    labels.iter().map(|l| (l.clone(), Vec::new())).collect()
+/// Plan for a set of tasks, as if one pattern named them all.
+fn requests(labels: &[Label]) -> [Vec<crate::plan::Request>; 1] {
+    [labels.iter().map(|l| (l.clone(), Vec::new())).collect()]
 }
 
 /// Evaluate `deps(expr)`, `rdeps(expr)` or a task pattern.
