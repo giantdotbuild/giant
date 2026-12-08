@@ -636,6 +636,37 @@ fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Ve
         .collect()
 }
 
+/// Whether the `make` on the PATH reads a jobserver passed as a named pipe, as
+/// ninja needs it. GNU make before 4.4 stops on one; no make at all is fine.
+/// Asked when the first command starts, so cached runs skip it.
+fn make_reads_fifo() -> bool {
+    if !cfg!(unix) {
+        return false;
+    }
+    let out = std::process::Command::new("make").arg("--version").output().map(|o| o.stdout).unwrap_or_default();
+    let text = String::from_utf8_lossy(&out);
+    let Some(version) = text.lines().next().and_then(|l| l.strip_prefix("GNU Make ")) else {
+        return true;
+    };
+    let mut parts = version.split('.').map(|p| p.trim().parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (4, 4)
+}
+
+/// Point MAKEFLAGS at the jobserver as a named pipe: `/dev/fd/R` names the
+/// pipe that `R,W` passes as two descriptors, so both forms share the tokens.
+/// CARGO_MAKEFLAGS keeps the pipe form, which every cargo reads.
+fn as_fifo(cmd: &mut Command) {
+    let flags = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "MAKEFLAGS")
+        .and_then(|(_, v)| v?.to_str()?.split_once("--jobserver-auth="))
+        .and_then(|(_, auth)| auth.split(',').next())
+        .map(|read| format!("-j --jobserver-auth=fifo:/dev/fd/{read}"));
+    if let Some(flags) = flags {
+        cmd.env("MAKEFLAGS", &flags).env("MFLAGS", &flags);
+    }
+}
+
 /// The process for one step, in the task's directory and environment. Cached
 /// tasks also get their key as `$GIANT_KEY`.
 fn command<'a>(job: &'a Job, step: &'a Step, key: Option<&str>) -> Result<(&'a str, Command)> {
@@ -681,6 +712,10 @@ fn run_step(ctx: &Ctx, job: &Job, step: &Step, io: Io, log: Option<&Mutex<Vec<u8
     ctx.bus.emit(Event::Command { task: task.clone(), command: line });
     let (prog, mut cmd) = command(job, step, key)?;
     ctx.jobserver.configure_make(&mut cmd);
+    static FIFO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *FIFO.get_or_init(make_reads_fifo) {
+        as_fifo(&mut cmd);
+    }
     let status = match io {
         Io::Inherit => {
             let status = signals::foreground(|| cmd.status()).with_context(|| format!("starting `{prog}`"))?;

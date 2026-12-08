@@ -1671,3 +1671,21 @@ fn a_discoverer_error_names_the_file_without_a_traceback() {
     assert!(out.stderr.contains("web/package.json isn't valid JSON: key must be a string"), "{}", out.all());
     assert!(!out.stderr.contains("Traceback"), "{}", out.all());
 }
+
+#[test]
+fn the_jobserver_is_a_named_pipe_unless_make_is_older_than_4_4() {
+    // The task takes a token through the named pipe and gives it back.
+    let toml = "[task]\nt = 'echo \"$MAKEFLAGS\"; f=\"${MAKEFLAGS##*fifo:}\"; [ \"$f\" = \"$MAKEFLAGS\" ] || { head -c1 \"$f\" >/dev/null && printf + > \"$f\" && echo took; }'\n";
+    let p = Project::new(&[("giant.toml", toml), ("bin/make", "")]);
+    let bin = p.root().join("bin");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let flags = |version: &str| {
+        p.write("bin/make", &format!("#!/bin/sh\necho 'GNU Make {version}'\n"));
+        fs::set_permissions(bin.join("make"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        Run::from(p.cmd(&["-j", "2", "t"]).env("PATH", &path).output().unwrap()).ok().stdout
+    };
+    let old = flags("4.3");
+    assert!(old.contains("--jobserver-auth=") && !old.contains("fifo:"), "{old}");
+    let new = flags("4.4.1");
+    assert!(new.contains("--jobserver-auth=fifo:") && new.contains("took"), "{new}");
+}

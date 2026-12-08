@@ -37,8 +37,8 @@ it's cached by content, with outputs restored. Dependencies run in parallel.
 ## From make
 
 make decides on timestamps, which works until a checkout or a cache restore touches files.
-giant hashes content instead. It also hands make's jobserver to the tools it runs, so `make` and
-`cargo` under giant share one `-j` budget. Credit to GNU make for that protocol.
+giant hashes content instead. It also hands make's jobserver to the tools it runs, so `make`,
+`ninja` and `cargo` under giant share one `-j` budget. Credit to GNU make for that protocol.
 
 ## When to stay
 

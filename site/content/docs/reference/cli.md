@@ -141,9 +141,13 @@ For zsh, put `fpath+=(~/.zfunc)` before `compinit`. For nu, add `use giant.nu *`
 ## Parallelism
 
 `-j N` is shared by giant and the tools it runs. Tasks get a GNU make jobserver in `MAKEFLAGS` and
-`CARGO_MAKEFLAGS`, so `make`, `cargo` and the compilers it starts take slots from the same pool:
-`giant -j 8` with three cargo builds runs at most eight compilers in total. A tool given its own
-`-j` ignores the pool. For tools without jobserver support, set `cpus` on the task.
+`CARGO_MAKEFLAGS`, so `make`, `ninja`, `cargo` and the compilers they start take slots from the
+same pool: `giant -j 8` with three cargo builds runs at most eight compilers in total. A tool given
+its own `-j` ignores the pool. For tools without jobserver support, set `cpus` on the task.
+
+The jobserver is passed as a named pipe, which ninja needs. If the `make` on your `PATH` is a GNU
+make older than 4.4, which stops on a named pipe, it's passed as two file descriptors instead, and
+ninja runs with its own `-j`.
 
 ## Exit codes and Ctrl-C
 
