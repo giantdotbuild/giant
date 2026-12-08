@@ -8,7 +8,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use crate::args;
 use crate::events::{self, Bus};
 use crate::exec;
-use crate::job::{Job, LastRun};
+use crate::job::{Job, KeyParts, LastRun};
 use crate::label::{self, Label, TaskRef};
 use crate::plan::{Plan, Request};
 use crate::query;
@@ -390,8 +390,12 @@ fn execute(cli: &Cli, ws: &Workspace, requests: &[Vec<Request>]) -> Result<i32> 
 fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, mut jobs: Vec<Job>) -> Result<i32> {
     if cli.dry_run {
         let style = Style::detect();
-        for j in &jobs {
-            let kind = if j.cache.is_some() { style.cyan(" (cached)") } else { String::new() };
+        for (j, decided) in jobs.iter().zip(reruns(ws, plan, &jobs)?) {
+            let kind = match decided {
+                Some((_, rerun)) if rerun || cli.force => " (will run)".to_string(),
+                Some(_) => style.cyan(" (cache hit)"),
+                None => String::new(),
+            };
             println!("{}{kind}", style.bold(&j.label.short()));
             for s in &j.steps {
                 println!("  {}", style.dim(&format!("$ {s}")));
@@ -613,37 +617,27 @@ fn resolve_one(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<Label> {
 fn why(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {
     let label = resolve_one(ws, ctx, task)?;
     let plan = Plan::build(ws, &[vec![(label, Vec::new())]])?;
-    let hasher = ws.hasher();
-    let store = ws.store();
+    let jobs = plan.nodes.iter().map(|n| Job::from_node(ws, n)).collect::<Result<Vec<_>>>()?;
+    let decided = reruns(ws, &plan, &jobs)?;
     let style = Style::detect();
-    // Whether each cacheable node will rerun. Nodes come in dependency order,
-    // so a node's deps are decided before it.
-    let mut reruns = vec![false; plan.nodes.len()];
     for (i, node) in plan.nodes.iter().enumerate() {
-        let job = Job::from_node(ws, node)?;
         let name = style.bold(&node.label.short());
-        if job.cache.is_none() {
-            if !job.steps.is_empty() {
+        let Some((parts, rerun)) = &decided[i] else {
+            if !jobs[i].steps.is_empty() {
                 println!("{name}: always runs (no `inputs` declared)");
             }
             continue;
-        }
-        let deps = node
-            .deps
-            .iter()
-            .filter_map(|&d| {
-                let l = &plan.nodes[d].label;
-                LastRun::load(&ws.state_dir(), l).map(|r| (l.short(), r.output_digest))
-            })
-            .collect();
-        let parts = job.key_parts(&hasher, deps)?;
-        let dep_reruns: Vec<String> =
-            node.deps.iter().filter(|&&d| reruns[d]).map(|&d| plan.nodes[d].label.short()).collect();
-        if dep_reruns.is_empty() && store.get_action(&parts.key()).is_some() {
+        };
+        if !rerun {
             println!("{name}: {}", style.green("cache hit"));
             continue;
         }
-        reruns[i] = true;
+        let dep_reruns: Vec<String> = node
+            .deps
+            .iter()
+            .filter(|&&d| matches!(decided[d], Some((_, true))))
+            .map(|&d| plan.nodes[d].label.short())
+            .collect();
         let mut reasons = match LastRun::load(&ws.state_dir(), &node.label) {
             None => vec!["no previous run".to_string()],
             Some(last) => parts.diff(&last.parts),
@@ -658,6 +652,33 @@ fn why(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// For each cached task in the plan, its key parts and whether it would run;
+/// `None` for tasks without a cache. Nodes come in dependency order, so a
+/// node's deps are decided before it.
+fn reruns(ws: &Workspace, plan: &Plan, jobs: &[Job]) -> Result<Vec<Option<(KeyParts, bool)>>> {
+    let (hasher, store) = (ws.hasher(), ws.store());
+    let mut out: Vec<Option<(KeyParts, bool)>> = Vec::with_capacity(jobs.len());
+    for (node, job) in plan.nodes.iter().zip(jobs) {
+        if job.cache.is_none() {
+            out.push(None);
+            continue;
+        }
+        let deps = node
+            .deps
+            .iter()
+            .filter_map(|&d| {
+                let l = &plan.nodes[d].label;
+                LastRun::load(&ws.state_dir(), l).map(|r| (l.short(), r.output_digest))
+            })
+            .collect();
+        let parts = job.key_parts(&hasher, deps)?;
+        let dep_reruns = node.deps.iter().any(|&d| matches!(out[d], Some((_, true))));
+        let rerun = dep_reruns || store.get_action(&parts.key()).is_none();
+        out.push(Some((parts, rerun)));
+    }
+    Ok(out)
 }
 
 fn log(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {

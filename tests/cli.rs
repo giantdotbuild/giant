@@ -336,8 +336,16 @@ fn events_stream() {
 fn dry_run_prints_plan() {
     let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
     let out = p.run(&["-n", "count"]).ok().stdout;
-    assert!(out.contains("gen") && out.contains("count"), "{out}");
+    assert!(out.contains("gen (will run)") && out.contains("count (will run)"), "{out}");
     assert!(!p.root().join("out").exists());
+    // It says what a run would do: a hit, or a rerun of a changed task and what
+    // depends on it.
+    p.run(&["count"]).ok();
+    let out = p.run(&["-n", "count"]).ok().stdout;
+    assert!(out.contains("gen (cache hit)") && out.contains("count (cache hit)"), "{out}");
+    p.write("src/a.txt", "changed\n");
+    let out = p.run(&["-n", "count"]).ok().stdout;
+    assert!(out.contains("gen (will run)") && out.contains("count (will run)"), "{out}");
 }
 
 #[test]
