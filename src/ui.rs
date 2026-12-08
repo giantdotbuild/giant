@@ -26,6 +26,11 @@ impl Style {
         Style { color }
     }
 
+    /// `s` without its color codes when colors are off.
+    pub fn plain<'a>(&self, s: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.color { s.into() } else { strip_colors(s) }
+    }
+
     pub fn paint(&self, code: &str, s: &str) -> String {
         if self.color { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
     }
@@ -254,6 +259,7 @@ impl Terminal {
             }
             Event::CacheHit { .. } => {}
             Event::Output { task, line, stderr } => {
+                let line = s.plain(line).into_owned();
                 let tail = self.tails.entry(task.clone()).or_default();
                 if tail.len() == TAIL_LINES {
                     tail.pop_front();
@@ -261,7 +267,8 @@ impl Terminal {
                 tail.push_back(line.clone());
                 if let Some(live) = &mut self.live {
                     if let Some(r) = live.running.get_mut(task) {
-                        r.1 = line.clone();
+                        // The status line is clipped to the width, which counts characters.
+                        r.1 = strip_colors(&line).into_owned();
                     }
                     return;
                 }
@@ -367,6 +374,13 @@ fn term_width() -> usize {
     let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
     let ok = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
     if ok && ws.ws_col > 0 { ws.ws_col as usize } else { 80 }
+}
+
+/// `s` without its terminal color codes.
+pub fn strip_colors(s: &str) -> std::borrow::Cow<'_, str> {
+    static COLOR: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("\x1b\\[[0-9;]*m").expect("valid"));
+    COLOR.replace_all(s, "")
 }
 
 #[cfg(test)]

@@ -2116,3 +2116,53 @@ fn verify_reruns_cached_tasks_and_catches_undeclared_inputs() {
     let out = p.run(&["--verify", "gen"]);
     assert_eq!(out.code, 0, "{}", out.all());
 }
+
+#[test]
+fn piped_tools_color_when_giant_does() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.show]\nrun = 'echo \"[${CARGO_TERM_COLOR-}][${FORCE_COLOR-}]\"'\ninputs = []\n",
+    )]);
+    let colored = |c: &mut Command| {
+        c.env_remove("NO_COLOR").env_remove("CARGO_TERM_COLOR").env_remove("FORCE_COLOR").env("CLICOLOR_FORCE", "1");
+    };
+    let mut c = p.cmd(&["show"]);
+    colored(&mut c);
+    let out = Run::from(c.output().unwrap()).ok();
+    assert!(out.stdout.contains("[always][1]"), "{}", out.all());
+    let out =
+        Run::from(p.cmd(&["-f", "show"]).env_remove("CARGO_TERM_COLOR").env_remove("FORCE_COLOR").output().unwrap())
+            .ok();
+    assert!(out.stdout.contains("[][]"), "{}", out.all());
+    // A setting of its own wins.
+    let mut c = p.cmd(&["-f", "show"]);
+    colored(&mut c);
+    let out = Run::from(c.env("CARGO_TERM_COLOR", "never").output().unwrap()).ok();
+    assert!(out.stdout.contains("[never][1]"), "{}", out.all());
+    // So does a task's, and its NO_COLOR turns the rest off.
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.own]\nrun = 'echo \"[${CARGO_TERM_COLOR-}][${FORCE_COLOR-}]\"'\ninputs = []\nenv = { CARGO_TERM_COLOR = 'never' }\n\
+         [task.none]\nrun = 'echo \"[${CARGO_TERM_COLOR-}][${FORCE_COLOR-}]\"'\ninputs = []\nenv = { NO_COLOR = '1' }\n",
+    )]);
+    for (task, want) in [("own", "[never][1]"), ("none", "[][]")] {
+        let mut c = p.cmd(&[task]);
+        colored(&mut c);
+        let out = Run::from(c.output().unwrap()).ok();
+        assert!(out.stdout.contains(want), "{task}: {}", out.all());
+    }
+}
+
+#[test]
+fn colors_are_stripped_where_giant_shows_none() {
+    let p =
+        Project::new(&[("giant.toml", "[task.red]\nrun = \"printf '\\\\033[31mred\\\\033[0m\\\\n'\"\ninputs = []\n")]);
+    let out = Run::from(p.cmd(&["red"]).output().unwrap()).ok();
+    assert!(out.stdout.contains("red") && !out.all().contains('\x1b'), "{:?}", out.all());
+    let mut c = p.cmd(&["-f", "red"]);
+    c.env_remove("NO_COLOR").env("CLICOLOR_FORCE", "1");
+    let out = Run::from(c.output().unwrap()).ok();
+    assert!(out.stdout.contains("\x1b[31mred"), "{:?}", out.all());
+    let log = Run::from(p.cmd(&["log", "red"]).output().unwrap()).ok();
+    assert!(log.stdout.contains("red") && !log.stdout.contains('\x1b'), "{:?}", log.all());
+}

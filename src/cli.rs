@@ -698,7 +698,13 @@ fn log(ws: &Workspace, ctx: &RelPath, task: &str) -> Result<i32> {
     if bytes.is_empty() {
         eprintln!("{label} printed nothing");
     }
-    std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
+    let colored = Style::detect().color
+        && (std::env::var_os("CLICOLOR_FORCE").is_some() || std::io::IsTerminal::is_terminal(&std::io::stdout()));
+    if colored {
+        std::io::Write::write_all(&mut std::io::stdout(), &bytes)?;
+    } else {
+        print!("{}", ui::strip_colors(&String::from_utf8_lossy(&bytes)));
+    }
     Ok(0)
 }
 

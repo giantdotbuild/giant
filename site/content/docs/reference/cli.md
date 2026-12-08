@@ -151,6 +151,15 @@ On Linux, the jobserver is passed as a named pipe, which ninja needs. If the `ma
 is a GNU make older than 4.4, which stops on a named pipe, it's passed as two file descriptors
 instead, as it always is on macOS, and ninja runs with its own `-j`.
 
+## Colors
+
+giant colors its output on a terminal, or with `CLICOLOR_FORCE` set, and never with `NO_COLOR`.
+Tasks print through giant, so the tools they run see a pipe. When giant colors, it tells them to
+color too, with `CLICOLOR_FORCE=1`, `FORCE_COLOR=1` and `CARGO_TERM_COLOR=always`, unless you set
+those yourself. When it doesn't, it strips color codes from what tasks print, and `giant log` does
+the same. A task that redirects a tool's output to a file can get color codes in it: set
+`NO_COLOR` or the tool's own setting in the task's `env`.
+
 ## Exit codes and Ctrl-C
 
 `0` on success. A failing task's exit code is passed through (the first one, if several fail).

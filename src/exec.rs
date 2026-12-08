@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -555,10 +555,9 @@ fn run_batch(ctx: &Ctx, members: Vec<Member>) -> (Vec<(usize, Finished)>, Vec<Ve
 /// output names no task, or one that isn't in the batch.
 fn named_failures(members: &[Member], log: &[u8], sf: StepFailed) -> Option<(BTreeSet<String>, bool)> {
     let f = members[0].batch().failed.as_ref()?;
-    // Patterns match the text, not the colors, as with CARGO_TERM_COLOR=always in CI.
-    static COLOR: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("\x1b\\[[0-9;]*m").expect("valid"));
+    // Patterns match the text, not the colors.
     let log = String::from_utf8_lossy(log);
-    let log = COLOR.replace_all(&log, "");
+    let log = crate::ui::strip_colors(&log);
     let named: BTreeSet<String> = log
         .lines()
         .filter_map(|l| Some(f.pattern.captures(l)?.iter().skip(1).flatten().next()?.as_str().to_string()))
@@ -757,6 +756,16 @@ fn run_step(ctx: &Ctx, job: &Job, step: &Step, io: Io, log: Option<&Mutex<Vec<u8
         }
         Io::Pipe => {
             cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            // Tools see a pipe, so they color only when told to: in the ways most of them read.
+            let set =
+                |cmd: &Command, var: &str| std::env::var_os(var).is_some() || cmd.get_envs().any(|(k, _)| k == var);
+            if crate::ui::Style::detect().color && !set(&cmd, "NO_COLOR") {
+                for (var, value) in [("CLICOLOR_FORCE", "1"), ("FORCE_COLOR", "1"), ("CARGO_TERM_COLOR", "always")] {
+                    if !set(&cmd, var) {
+                        cmd.env(var, value);
+                    }
+                }
+            }
             signals::own_group(&mut cmd);
             let mut child = cmd.spawn().with_context(|| format!("starting `{prog}`"))?;
             let out = child.stdout.take().expect("piped");
