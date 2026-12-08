@@ -26,10 +26,34 @@ The build context is the Dockerfile's directory. If your Dockerfiles expect the 
 context, replace the rule with your own `run` (init won't touch it again), for example
 `run = [["docker", "build", "-f", "crates/api/Dockerfile", "-t", "api", "."]]` with `dir = "//"`.
 
-Image tasks aren't cached by giant. The image lives in the container engine, whose layer cache
-already skips unchanged steps. To skip building and pushing an image that's already in a registry,
-tag it with `$GIANT_KEY` and add an
-[`exists` check](@/docs/concepts/caching.md#results-kept-elsewhere).
+On its own, an image task isn't cached: the image lives in the container engine, whose layer cache
+already skips unchanged steps.
+
+## Pushing to a registry
+
+With `push`, the image is cached on its build context and kept in the registry:
+
+```toml,name=crates/api/giant.toml
+[task.image]
+rule = "container_image"
+deps = ["//crates/api:api"]
+image = "api"
+push = "reg.example.com/api"
+```
+
+The task builds the image, tags it `reg.example.com/api:<key>` and pushes it. The key covers the
+Dockerfile's directory, minus what `.dockerignore` leaves out, and the binaries it copies in. With
+nothing changed, the task doesn't run. A machine with an empty cache, like a fresh CI runner, asks
+the registry first: when the tag is there, it skips both the build and the push, so deploys can
+use the image at that tag.
+
+The registry check uses `skopeo inspect` when skopeo is on the PATH, and `docker manifest inspect`
+when it isn't. With podman or buildah, install skopeo: without it the check always misses, and the
+image builds and pushes every time.
+
+Base images aren't part of the key. If the Dockerfile says `FROM node:22` and that tag moves, a
+skipped build keeps the old base. Pin bases by digest (`FROM node:22@sha256:...`) when that
+matters.
 
 ## Nix
 
@@ -50,3 +74,26 @@ If `nix` isn't installed, the discoverer quietly finds nothing.
 
 Put `flake.lock` or `devenv.lock` in `[workspace] inputs` (init does it when it creates the
 workspace), so cached tasks rerun when the toolchain changes underneath them.
+
+## Tools giant doesn't install
+
+giant runs whatever is on your PATH; it doesn't download compilers, skopeo or anything else. To
+give everyone, CI included, the same tools, pin them with a tool manager and run giant inside it.
+With devenv:
+
+```nix,name=devenv.nix
+{ pkgs, ... }: {
+  packages = [ pkgs.skopeo pkgs.podman pkgs.ruff ];
+}
+```
+
+With a flake, the same list goes in a dev shell, and CI runs `nix develop -c giant test`:
+
+```nix,name=flake.nix
+devShells.x86_64-linux.default = pkgs.mkShell {
+  packages = [ pkgs.skopeo pkgs.podman pkgs.ruff ];
+};
+```
+
+mise works too, with `mise.toml` and `mise exec -- giant test`. Whichever you use, its lock or
+config file is a workspace input, so cached results follow the tool versions.

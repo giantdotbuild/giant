@@ -591,19 +591,44 @@ def discover_meson(ctx):
             })
     return found
 
-# Image builders that take docker's `build -f file -t image .`, in order of preference.
-_CONTAINER_TOOLS = ["docker", "podman", "buildah"]
+# Picks the first image builder on the PATH when the task runs, so the command, and
+# with it the key and the pushed tag, is the same on every machine.
+_CONTAINER_PICK = """t=
+for c in docker podman buildah; do
+  if command -v "$c" >/dev/null; then t=$c; break; fi
+done
+[ -n "$t" ] || { echo "no docker, podman or buildah on the PATH" >&2; exit 127; }
+"""
+
+def _dockerignore(ctx):
+    """The package's .dockerignore patterns as input excludes. A `!` line brings
+    files back, which excludes can't, so with one nothing is left out."""
+    if not ctx.exists(".dockerignore"):
+        return []
+    lines = [l.strip().strip("/") for l in ctx.read(".dockerignore").splitlines()]
+    patterns = [l for l in lines if l and not l.startswith("#")]
+    if any([p.startswith("!") for p in patterns]):
+        return []
+    return ["!" + p for p in patterns]
 
 def container_image(ctx):
-    """Build a container image (attrs: image, dockerfile, tool) with `tool`, like
-    "podman" or "docker buildx", or else the first of docker, podman and buildah
-    on the PATH."""
-    tool = ctx.attrs.get("tool") or ([t for t in _CONTAINER_TOOLS if ctx.which(t)] + ["docker"])[0]
+    """Build a container image (attrs: image, dockerfile, tool, push) with `tool`, like
+    "podman" or "docker buildx", or else the first of docker, podman and buildah on
+    the PATH. With `push`, a repository like "reg.example.com/api", the image is
+    cached on its build context: tagged with the task's key, pushed, and found in
+    the registry by skopeo, or `docker manifest inspect` without it."""
     image = ctx.attrs.get("image", ctx.name)
-    file = ctx.attrs.get("dockerfile", "Dockerfile")
+    pick = "t='{}'\n".format(ctx.attrs["tool"]) if ctx.attrs.get("tool") else _CONTAINER_PICK
+    build = '$t build -f {} -t {}'.format(ctx.attrs.get("dockerfile", "Dockerfile"), image)
+    push = ctx.attrs.get("push")
+    if not push:
+        return task(description = "Build the {} image".format(image), run = pick + build + " .")
+    ref = push + ":$GIANT_KEY"
     return task(
-        description = "Build the {} image with {}".format(image, tool),
-        run = [tool.split(" ") + ["build", "-f", file, "-t", image, "."]],
+        description = "Build the {} image and push it to {}".format(image, push),
+        run = pick + "{} -t {} . && ${{t%% *}} push {}".format(build, ref, ref),
+        inputs = ["**"] + _dockerignore(ctx),
+        exists = "if command -v skopeo >/dev/null; then skopeo inspect --raw docker://{0}; else docker manifest inspect {0}; fi".format(ref),
     )
 
 def discover_docker(ctx):

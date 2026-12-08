@@ -426,6 +426,17 @@ fn init_discovers_go_binaries() {
     assert!(toml.contains("rule = \"container_image\"") && toml.contains("deps = [\"//cmd/api:api\"]"), "{toml}");
 }
 
+/// A PATH with only `dir` and a shell, whatever this machine has installed.
+fn only_on_path(p: &Project, dir: &str) -> String {
+    let shell = p.root().join("shell");
+    if !shell.exists() {
+        let sh = Command::new("sh").args(["-c", "command -v sh"]).output().unwrap();
+        fs::create_dir(&shell).unwrap();
+        std::os::unix::fs::symlink(String::from_utf8(sh.stdout).unwrap().trim(), shell.join("sh")).unwrap();
+    }
+    format!("{}:{}", p.root().join(dir).display(), shell.display())
+}
+
 #[test]
 fn images_build_with_docker_podman_or_buildah() {
     let fake = "#!/bin/sh\necho \"${0##*/} $*\" >> \"$GIANT_ROOT/calls\"\n";
@@ -443,7 +454,7 @@ fn images_build_with_docker_podman_or_buildah() {
         fs::set_permissions(p.root().join(f), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
     let calls = || fs::read_to_string(p.root().join("calls")).unwrap_or_default();
-    let path = |dir: &str| format!("{}:/usr/bin:/bin", p.root().join(dir).display());
+    let path = |dir: &str| only_on_path(&p, dir);
     Run::from(p.cmd(&["image"]).env("PATH", path("only")).output().unwrap()).ok();
     assert_eq!(calls(), "podman build -f Dockerfile -t api .\n");
     fs::remove_file(p.root().join("calls")).unwrap();
@@ -1931,4 +1942,62 @@ fn python_projects_get_cached_checks_run_with_their_package_manager() {
     p.run(&["init", "python"]).ok();
     assert!(p.read("giant.toml").contains("[task.test]\nrule = \"python_tool\""), "{}", p.read("giant.toml"));
     assert!(!p.read("giant.toml").contains("hello"));
+}
+
+#[test]
+fn pushed_images_are_cached_on_their_build_context() {
+    let record = "#!/bin/sh\necho \"${0##*/} $*\" >> \"$GIANT_ROOT/calls\"\n";
+    let skopeo = "#!/bin/sh\necho \"skopeo $*\" >> \"$GIANT_ROOT/calls\"\ntest -e \"$GIANT_ROOT/hit\"\n";
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        (
+            "api/giant.toml",
+            "[task.image]\nrule = \"container_image\"\nimage = \"api\"\npush = \"reg.example.com/api\"\n",
+        ),
+        ("api/Dockerfile", "FROM scratch\nCOPY . /\n"),
+        ("api/.dockerignore", "# local only\nnotes\n*.log\n"),
+        ("api/main.py", "1"),
+        ("bin/podman", record),
+        ("bin/skopeo", skopeo),
+    ]);
+    for tool in ["podman", "skopeo"] {
+        fs::set_permissions(p.root().join("bin").join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+    let path = only_on_path(&p, "bin");
+    let run = || Run::from(p.cmd(&["//api:image"]).env("PATH", &path).output().unwrap()).ok();
+    let calls = || {
+        let c = fs::read_to_string(p.root().join("calls")).unwrap_or_default();
+        let _ = fs::remove_file(p.root().join("calls"));
+        c
+    };
+
+    run();
+    let c = calls();
+    let lines: Vec<&str> = c.lines().collect();
+    let key = lines[0].strip_prefix("skopeo inspect --raw docker://reg.example.com/api:").expect(&c);
+    assert_eq!(
+        lines[1..],
+        [
+            format!("podman build -f Dockerfile -t api -t reg.example.com/api:{key} ."),
+            format!("podman push reg.example.com/api:{key}")
+        ]
+    );
+    run();
+    assert_eq!(calls(), "", "cached");
+    // What .dockerignore leaves out of the build context isn't an input.
+    p.write("api/notes/todo", "x");
+    p.write("api/debug.log", "x");
+    run();
+    assert_eq!(calls(), "");
+    p.write("api/main.py", "2");
+    run();
+    assert!(calls().contains("podman push"));
+
+    // A machine with an empty cache asks the registry, which has it.
+    fs::remove_dir_all(&p.cache).and(fs::remove_dir_all(p.root().join(".giant"))).unwrap();
+    p.write("hit", "");
+    run();
+    let c = calls();
+    assert!(c.starts_with("skopeo inspect") && c.lines().count() == 1, "{c}");
 }

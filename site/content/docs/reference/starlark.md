@@ -7,7 +7,8 @@ weight = 3
 ## task()
 
 Returns a task. It takes the same fields as a task in `giant.toml` (`run`, `inputs`, `outputs`,
-`deps`, `env`, `depfile`, `dir`, `description` and so on), plus `name` when a rule returns several:
+`deps`, `env`, `depfile`, `dir`, `exists`, `description` and so on), plus `name` when a rule
+returns several:
 
 ```python
 return task(

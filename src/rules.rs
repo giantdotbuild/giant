@@ -99,6 +99,7 @@ pub struct RuleTask {
     pub env: BTreeMap<String, String>,
     pub dir: Option<String>,
     pub batch: Option<Batch>,
+    pub exists: Option<String>,
 }
 
 /// Discoverers that `giant init` runs when none are named.
@@ -639,6 +640,7 @@ fn merge(cfg: &TaskConfig, rule: RuleTask) -> TaskConfig {
     }
     out.depfile = out.depfile.or(rule.depfile);
     out.batch = out.batch.or(rule.batch);
+    out.exists = out.exists.or(rule.exists);
     out.dir = out.dir.or(rule.dir);
     out.deps = rule.deps.into_iter().chain(out.deps).collect();
     out.env = rule.env.into_iter().chain(out.env).collect();
