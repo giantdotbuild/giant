@@ -285,7 +285,8 @@ def discover_node(ctx):
     for path in ctx.glob(["**/package.json"], exclude = ["**/node_modules/**"]):
         dir = _parent(path)
         runner = _node_runner(ctx, dir)
-        scripts = json.decode(ctx.read(path)).get("scripts") or {}
+        # Node accepts a byte order mark at the start; json.decode doesn't.
+        scripts = json.decode(ctx.read(path).removeprefix("\ufeff")).get("scripts") or {}
         for script in scripts:
             name = script.replace(":", "-")
             if not (" " in name or "/" in name or "#" in name):

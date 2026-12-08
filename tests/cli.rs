@@ -386,11 +386,13 @@ fn node_scripts_use_the_nearest_lock_file() {
         ("apps/admin/package.json", r#"{"scripts": {"dev": "vite"}}"#),
         ("apps/legacy/package.json", r#"{"scripts": {"dev": "vite"}}"#),
         ("apps/legacy/package-lock.json", "{}"),
+        ("apps/bom/package.json", "\u{feff}{\"scripts\": {\"dev\": \"vite\"}}"),
     ]);
     p.run(&["init"]).ok();
     assert!(p.read("web/giant.toml").contains("dev = \"bun run dev\""), "{}", p.read("web/giant.toml"));
     assert!(p.read("apps/admin/giant.toml").contains("dev = \"yarn dev\""), "{}", p.read("apps/admin/giant.toml"));
     assert!(p.read("apps/legacy/giant.toml").contains("dev = \"npm run dev\""));
+    assert!(p.read("apps/bom/giant.toml").contains("dev = \"yarn dev\""), "a byte order mark is skipped");
 }
 
 #[test]
