@@ -60,6 +60,8 @@ enum Msg {
     Done(usize, Finished),
     /// A batched task missed the cache and waits for the rest of its group.
     Missed(Box<Member>),
+    /// A batch failed: its tasks run again, each alone, to find which failed.
+    Rerun(Vec<Member>),
     Token(jobserver::Acquired),
 }
 
@@ -80,7 +82,6 @@ struct Member {
     i: usize,
     job: Job,
     miss: Miss,
-    started: Instant,
 }
 
 impl Member {
@@ -144,8 +145,9 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
             std::thread::spawn(move || {
                 let results = run_batch(&ctx, members);
                 drop(held);
-                for (i, r) in results {
-                    let _ = tx.send(Msg::Done(i, r));
+                match results {
+                    Ok(results) => results.into_iter().for_each(|(i, r)| drop(tx.send(Msg::Done(i, r)))),
+                    Err(members) => drop(tx.send(Msg::Rerun(members))),
                 }
             });
         }
@@ -231,6 +233,13 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
             Msg::Missed(m) => {
                 let key = checking[m.i].take().expect("a batched task was being checked");
                 batches.entry(key).or_default().push(*m);
+                continue;
+            }
+            Msg::Rerun(members) => {
+                // As batches of one, so they run in parallel like any task.
+                for m in members {
+                    batches.insert(format!("rerun {}", m.i), vec![m]);
+                }
                 continue;
             }
             Msg::Done(i, result) => {
@@ -455,7 +464,7 @@ fn store(ctx: &Ctx, job: &Job, Miss { parts, key }: Miss, log: &[u8], duration_m
 fn check_member(ctx: &Ctx, i: usize, job: Job, deps: BTreeMap<String, String>) -> Msg {
     let started = start(ctx, &job, false);
     let result = match check(ctx, &job, deps) {
-        Ok(Check::Miss(miss)) => return Msg::Missed(Box::new(Member { i, job, miss: *miss, started })),
+        Ok(Check::Miss(miss)) => return Msg::Missed(Box::new(Member { i, job, miss: *miss })),
         Ok(Check::Done(status, digest)) => Ok((status, Some(digest))),
         Err(e) => Err(e),
     };
@@ -463,40 +472,32 @@ fn check_member(ctx: &Ctx, i: usize, job: Job, deps: BTreeMap<String, String>) -
 }
 
 /// Run a batch as one command: `run`, every member's `each`, then `after`, in the
-/// first member's directory and environment. When it fails, each member runs
-/// alone to find out which ones failed.
-fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Vec<(usize, Finished)> {
-    let alone = |m: Member| {
-        let log = Mutex::new(Vec::new());
-        let result = run_alone(ctx, &m.job, Io::Pipe, &log, m.miss);
-        (m.i, finish(ctx, &m.job, m.started, false, &log.into_inner().unwrap(), result))
-    };
+/// first member's directory and environment. A batch of one runs the task's own
+/// command. When a batch of several fails, its members come back to run alone,
+/// to find out which ones failed.
+fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Result<Vec<(usize, Finished)>, Vec<Member>> {
+    let started = Instant::now();
+    ctx.bus.emit(Event::Batched {
+        lead: members[0].job.label.to_string(),
+        tasks: members.iter().map(|m| m.job.label.to_string()).collect(),
+    });
     if members.len() == 1 {
-        return members.into_iter().map(alone).collect();
+        let Member { i, job, miss } = members.into_iter().next().expect("one member");
+        let log = Mutex::new(Vec::new());
+        let result = run_alone(ctx, &job, Io::Pipe, &log, miss);
+        return Ok(vec![(i, finish(ctx, &job, started, false, &log.into_inner().unwrap(), result))]);
     }
     let lead = &members[0].job;
     let spec = members[0].batch();
     let each = members.iter().flat_map(|m| &m.batch().each);
     let argv = spec.run.iter().chain(each).chain(&spec.after).cloned().collect();
-    let batched = |tasks: &[Member]| Event::Batched {
-        lead: tasks[0].job.label.to_string(),
-        tasks: tasks.iter().map(|m| m.job.label.to_string()).collect(),
-    };
-    ctx.bus.emit(batched(&members));
     let log = Mutex::new(Vec::new());
-    let start = Instant::now();
     let failure = run_step(ctx, lead, &Step::Argv(argv), Io::Pipe, Some(&log), None).err();
     if failure.as_ref().is_some_and(|e| e.is::<StepFailed>()) && !interrupted() {
-        return members
-            .into_iter()
-            .map(|m| {
-                ctx.bus.emit(batched(std::slice::from_ref(&m)));
-                alone(m)
-            })
-            .collect();
+        return Err(members);
     }
-    let (log, duration_ms) = (log.into_inner().unwrap(), start.elapsed().as_millis() as u64);
-    members
+    let (log, duration_ms) = (log.into_inner().unwrap(), started.elapsed().as_millis() as u64);
+    Ok(members
         .into_iter()
         .map(|m| {
             let result = match &failure {
@@ -506,9 +507,9 @@ fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Vec<(usize, Finished)> {
                     None => anyhow!("{e:#}"),
                 }),
             };
-            (m.i, finish(ctx, &m.job, m.started, false, &log, result))
+            (m.i, finish(ctx, &m.job, started, false, &log, result))
         })
-        .collect()
+        .collect())
 }
 
 /// Take `need` tokens, or ask the jobserver for the missing ones.

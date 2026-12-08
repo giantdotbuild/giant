@@ -120,8 +120,8 @@ when it starts; it doesn't wait for more.
 
 Tasks batch together when they have the same `group`, `run`, directory and environment. The batch
 runs in the first task's directory without `$GIANT_KEY`, and `giant log` shows its output for each
-of them. When the batch fails, giant runs each task alone to find out which ones failed, and
-caches the ones that pass.
+of them. When the batch fails, giant reruns each task alone, in parallel up to `-j`, to find out
+which ones failed, and caches the ones that pass.
 
 A task's result counts as the same whether it ran alone or in a batch, so the tool has to give the
 same answer either way. With cargo that's nearly true: crates built together can enable more

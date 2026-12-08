@@ -1290,7 +1290,11 @@ fn misses_that_share_a_batch_run_as_one_command() {
     }
     let out = p.run(&["//...:test"]);
     assert_eq!(out.code, 1, "{}", out.all());
-    assert_eq!(calls(), "a b c end\nsolo a\nsolo b\nsolo c\n");
+    // The reruns run in parallel, in any order.
+    let reruns = calls();
+    let mut lines: Vec<_> = reruns.lines().collect();
+    lines[1..].sort();
+    assert_eq!(lines, ["a b c end", "solo a", "solo b", "solo c"]);
     // Run alone, each shows its own time.
     assert!(!out.stderr.contains("batched with") && !out.stderr.contains("a batch of"), "{}", out.stderr);
     p.write("bad", "");

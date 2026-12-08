@@ -165,5 +165,5 @@ Events: `build_started`, `task_started`, `cache_hit`, `cache_miss`, `batched`, `
 `task_finished` (with `status`: `ok`, `cached`, `fresh`, `exists`, `failed` or `skipped`) and
 `build_finished`. Every event has `ts`, milliseconds since the Unix epoch. A `batched` event lists
 the `tasks` of a [batch](@/docs/concepts/caching.md#batches) and its `lead`, whose name the
-batch's `command` and `output` events carry. When a batch fails, each task reruns alone and gets
-a `batched` event of its own.
+batch's `command` and `output` events carry. A batchable task that runs alone, such as a rerun
+after a failed batch, gets a `batched` event listing only itself.
