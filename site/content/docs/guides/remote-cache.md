@@ -76,8 +76,9 @@ least recently used first. The local cache on your machine is trimmed the same w
 ## Compilers
 
 giant can also be the cache for go and for [sccache](https://github.com/mozilla/sccache), so
-compiled Go packages and Rust crates are shared through the same remote as task results, server
-or bucket. Turn it on with `compilers = true` in `[workspace.cache]`, or for one run:
+compiled Go packages, Rust crates and C or C++ objects are shared through the same remote as task
+results, server or bucket. Turn it on with `compilers = true` in `[workspace.cache]`, or for one
+run:
 
 ```console
 $ GIANT_CACHE_COMPILERS=1 giant check
@@ -96,11 +97,16 @@ incrementally alone. In CI, set `CARGO_INCREMENTAL=0` to cache your own crates t
 proc-macros and build scripts always compile. Entries from builds with and without
 `CARGO_INCREMENTAL=0` don't mix, so CI runs share with each other, and laptops with laptops.
 
-Anything you've set yourself wins: your own `RUSTC_WRAPPER` or `GOCACHEPROG`, and sccache settings
-like `SCCACHE_DIR` or `SCCACHE_MULTILEVEL_CHAIN`. None of it counts toward task keys, so machines
-with and without it share task results. With an S3 remote, sccache needs `s3:ListBucket` as well as
-`GetObject` and `PutObject`, or every miss counts as an error. `giant cache gc --dir` trims
-sccache's entries on a giant server along with the rest.
+For C and C++, the same server works with CMake: tasks also get `CMAKE_C_COMPILER_LAUNCHER` and
+`CMAKE_CXX_COMPILER_LAUNCHER` set to `sccache`. They apply when CMake configures a build
+directory, so an existing one keeps the launcher it was configured with. Meson uses sccache on its
+own when it's on the `PATH`.
+
+Anything you've set yourself wins: your own `RUSTC_WRAPPER`, CMake launchers or `GOCACHEPROG`,
+and sccache settings like `SCCACHE_DIR` or `SCCACHE_MULTILEVEL_CHAIN`. None of it counts toward
+task keys, so machines with and without it share task results. With an S3 remote, sccache needs
+`s3:ListBucket` as well as `GetObject` and `PutObject`, or every miss counts as an error.
+`giant cache gc --dir` trims sccache's entries on a giant server along with the rest.
 
 Outside giant, the same works by hand: `GOCACHEPROG="giant cache gocacheprog"` for go, and
 `SCCACHE_WEBDAV_ENDPOINT=<server>/sccache` with `SCCACHE_WEBDAV_TOKEN` for sccache.

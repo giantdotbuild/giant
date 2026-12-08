@@ -1,6 +1,7 @@
 //! sccache's server as a child of the run, so Rust compiles share giant's
 //! remote cache, and no daemon outlives giant. On with `[workspace.cache]
-//! compilers`; tasks get `RUSTC_WRAPPER=sccache` and the server's port.
+//! compilers`; tasks get sccache as the Rust wrapper and CMake's compiler
+//! launcher, and the server's port.
 
 use crate::workspace::Workspace;
 use std::collections::BTreeMap;
@@ -59,7 +60,12 @@ pub fn start(ws: &Workspace) -> Option<Server> {
         Err(e) => return warn(&format!("can't start sccache: {e}")),
     };
     let mut env: BTreeMap<String, String> = shared.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-    env.insert("RUSTC_WRAPPER".into(), "sccache".into());
+    // CMake reads its launchers from the environment; Meson finds sccache itself.
+    for var in ["RUSTC_WRAPPER", "CMAKE_C_COMPILER_LAUNCHER", "CMAKE_CXX_COMPILER_LAUNCHER"] {
+        if std::env::var_os(var).is_none() {
+            env.insert(var.into(), "sccache".into());
+        }
+    }
     let mut server = Server { child, env };
     let deadline = Instant::now() + Duration::from_secs(5);
     while TcpStream::connect(&addr).is_err() {
