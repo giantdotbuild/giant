@@ -21,6 +21,7 @@ clap = { version = "4", features = ["derive", "env"] }
 globset = "0.4"
 ignore = "0.4"
 jobserver = "0.1"
+regex = "1"
 libc = "0.2"
 rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto"] }
 serde = { version = "1", features = ["derive"] }

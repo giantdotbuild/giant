@@ -49,6 +49,9 @@ pub struct BatchSpec {
     pub run: Vec<String>,
     pub each: Vec<String>,
     pub after: Vec<String>,
+    pub id: Option<String>,
+    /// The `failed` pattern, compiled, and its exit codes.
+    pub failed: Option<(regex::Regex, Vec<i32>)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -180,8 +183,20 @@ impl Job {
                     .iter()
                     .filter(|(k, _)| !matches!(k.as_str(), "GIANT_PACKAGE" | "GIANT_PACKAGE_DIR" | "GIANT_TASK"))
                     .collect();
-                let key = serde_json::to_string(&(&b.group, &run, &after, &cwd, shared))?;
-                Some(BatchSpec { key, run, each, after })
+                let key = serde_json::to_string(&(&b.group, &run, &after, &b.failed, &cwd, shared))?;
+                let failed = match &b.failed {
+                    Some(_) if b.id.is_none() => bail!("in {}: `batch.failed` needs an `id` for the task", node.label),
+                    Some(f) => {
+                        let re = regex::Regex::new(&f.pattern)
+                            .with_context(|| format!("in {}: `batch.failed` pattern", node.label))?;
+                        if re.captures_len() < 2 {
+                            bail!("in {}: the `batch.failed` pattern needs a group capturing the `id`", node.label);
+                        }
+                        Some((re, f.exit.clone()))
+                    }
+                    None => None,
+                };
+                Some(BatchSpec { key, run, each, after, id: b.id.clone(), failed })
             }
             _ => None,
         };

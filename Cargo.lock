@@ -880,6 +880,7 @@ dependencies = [
  "jobserver",
  "libc",
  "mimalloc",
+ "regex",
  "rusty-s3",
  "serde",
  "serde_json",

@@ -123,6 +123,29 @@ runs in the first task's directory without `$GIANT_KEY`, and `giant log` shows i
 of them. When the batch fails, giant reruns each task alone, in parallel up to `-j`, to find out
 which ones failed, and caches the ones that pass.
 
+Rerunning repeats work the batch already did. When the tool's output says which tasks failed,
+`failed` lets giant read it instead. `pattern` matches the line a failure prints and captures the
+task's `id`, and `exit` lists the exit codes that mean tests failed rather than the build:
+
+```toml,name=svc/api/giant.toml
+[task.test]
+run = "go test ./svc/api/..."
+dir = "//"
+inputs = ["**/*.go"]
+
+[task.test.batch]
+group = "go-test"
+run = ["go", "test"]
+each = ["./svc/api/..."]
+id = "example.com/shop/svc/api"
+failed = { pattern = '^FAIL\s+(\S+)', exit = [1] }
+```
+
+The tasks the output names fail, and the rest pass and are cached without running again. If the
+exit code isn't listed, or the output names nothing or a task that isn't in the batch, giant falls
+back to rerunning each task alone. The tool should keep going after a failure (`go test` does;
+for others it's a flag like `--no-fail-fast`), or the tasks after it never ran.
+
 A task's result counts as the same whether it ran alone or in a batch, so the tool has to give the
 same answer either way. With cargo that's nearly true: crates built together can enable more
 features of a shared dependency than one crate alone.

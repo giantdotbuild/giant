@@ -493,23 +493,45 @@ fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Result<Vec<(usize, Finished)>, 
     let argv = spec.run.iter().chain(each).chain(&spec.after).cloned().collect();
     let log = Mutex::new(Vec::new());
     let failure = run_step(ctx, lead, &Step::Argv(argv), Io::Pipe, Some(&log), None).err();
-    if failure.as_ref().is_some_and(|e| e.is::<StepFailed>()) && !interrupted() {
-        return Err(members);
-    }
     let (log, duration_ms) = (log.into_inner().unwrap(), started.elapsed().as_millis() as u64);
+    // The tasks the output names failed; without names, run each alone to find them.
+    let named = match failure.as_ref().and_then(|e| e.downcast_ref::<StepFailed>()) {
+        Some(&sf) if !interrupted() => match named_failures(&members, &log, sf) {
+            Some(named) => Some(named),
+            None => return Err(members),
+        },
+        _ => None,
+    };
     Ok(members
         .into_iter()
         .map(|m| {
+            let passed = named.as_ref().is_some_and(|n| !n.contains(m.batch().id.as_deref().unwrap_or_default()));
             let result = match &failure {
-                None => store(ctx, &m.job, m.miss, &log, duration_ms).map(|d| (Status::Ok, Some(d))),
-                Some(e) => Err(match e.downcast_ref::<StepFailed>() {
+                Some(e) if !passed => Err(match e.downcast_ref::<StepFailed>() {
                     Some(&sf) => sf.into(),
                     None => anyhow!("{e:#}"),
                 }),
+                _ => store(ctx, &m.job, m.miss, &log, duration_ms).map(|d| (Status::Ok, Some(d))),
             };
             (m.i, finish(ctx, &m.job, started, false, &log, result))
         })
         .collect())
+}
+
+/// The ids of the tasks a failed batch's output names with its `failed`
+/// pattern. `None` when it can't tell: no pattern, an exit code the pattern
+/// doesn't cover, no names, or a name that isn't in the batch.
+fn named_failures(members: &[Member], log: &[u8], sf: StepFailed) -> Option<BTreeSet<String>> {
+    let (pattern, exit) = members[0].batch().failed.as_ref()?;
+    if !exit.is_empty() && !sf.0.is_some_and(|c| exit.contains(&c)) {
+        return None;
+    }
+    let named: BTreeSet<String> = String::from_utf8_lossy(log)
+        .lines()
+        .filter_map(|l| Some(pattern.captures(l)?.get(1)?.as_str().to_string()))
+        .collect();
+    let ids: BTreeSet<&str> = members.iter().filter_map(|m| m.batch().id.as_deref()).collect();
+    (!named.is_empty() && named.iter().all(|n| ids.contains(n.as_str()))).then_some(named)
 }
 
 /// Take `need` tokens, or ask the jobserver for the missing ones.

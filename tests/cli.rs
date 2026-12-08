@@ -1373,3 +1373,64 @@ fn words_for_a_task_without_a_command_are_an_error() {
     p.run(&["--events", "f", "ci"]).ok();
     assert!(p.read("f").contains("task_finished"));
 }
+
+#[test]
+fn a_failed_batch_names_its_failures() {
+    // `t.sh` prints `FAIL <name>` for names listed in `bad` and exits with the code in `code`.
+    let pkg = |name: &str| {
+        format!(
+            "[task.test]\ndir = '//'\nrun = [['sh', 't.sh', 'solo', '{name}']]\ninputs = ['src/**']\n\
+             batch = {{ group = 't', run = ['sh', 't.sh'], each = ['{name}'], id = '{name}', \
+             failed = {{ pattern = '^FAIL (\\S+)$', exit = [3] }} }}\n"
+        )
+    };
+    let script = "echo \"$*\" >> calls\ncode=0\nfor x in \"$@\"; do grep -qx \"$x\" bad && { echo \"FAIL $x\"; code=$(cat code); }; done\nexit $code\n";
+    let p = Project::new(&[
+        ("giant.toml", ""),
+        ("t.sh", script),
+        ("bad", "b\n"),
+        ("code", "3"),
+        ("a/giant.toml", &pkg("a")),
+        ("b/giant.toml", &pkg("b")),
+        ("c/giant.toml", &pkg("c")),
+        ("a/src/x", "1"),
+        ("b/src/x", "1"),
+        ("c/src/x", "1"),
+    ]);
+    let calls = || {
+        let c = p.read("calls");
+        fs::remove_file(p.root().join("calls")).unwrap();
+        c
+    };
+    // The output names b, so b fails and the others pass without running again.
+    let out = p.run(&["//...:test"]);
+    assert_eq!(out.code, 3, "{}", out.all());
+    assert_eq!(calls(), "a b c\n");
+    assert!(out.stderr.contains("b:test exited with code 3"), "{}", out.stderr);
+    p.write("bad", "");
+    p.run(&["//...:test"]).ok();
+    assert_eq!(calls(), "solo b\n", "a and c passed in the batch");
+    // An exit code that isn't listed means something else broke: run each alone.
+    p.write("bad", "c\n");
+    p.write("code", "5");
+    for t in ["a", "b", "c"] {
+        p.write(&format!("{t}/src/x"), "2");
+    }
+    assert_eq!(p.run(&["//...:test"]).code, 5);
+    let reruns = calls();
+    let mut lines: Vec<_> = reruns.lines().collect();
+    lines[1..].sort();
+    assert_eq!(lines, ["a b c", "solo a", "solo b", "solo c"]);
+}
+
+#[test]
+fn a_batch_failed_pattern_needs_an_id_and_a_capture() {
+    let task = |batch: &str| {
+        format!("[task.t]\nrun = 'true'\ninputs = []\nbatch = {{ group = 'g', run = ['true'], each = [], {batch} }}\n")
+    };
+    let err = |batch: &str| Project::new(&[("giant.toml", &task(batch))]).run(&["t"]).stderr;
+    assert!(err("failed = { pattern = '(x)' }").contains("`batch.failed` needs an `id`"));
+    assert!(err("id = 't', failed = { pattern = 'x' }").contains("needs a group capturing the `id`"));
+    assert!(err("id = 't', failed = { pattern = '(' }").contains("`batch.failed` pattern"));
+    Project::new(&[("giant.toml", &task("id = 't', failed = { pattern = '(x)', exit = [1] }"))]).run(&["t"]).ok();
+}
