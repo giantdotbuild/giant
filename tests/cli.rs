@@ -421,7 +421,33 @@ fn init_discovers_go_binaries() {
     let out = Run::from(p.cmd(&["init", "docker"]).env("PATH", &path).output().unwrap()).ok();
     assert!(out.stdout.contains("added //cmd/api:image"), "{}", out.all());
     let toml = p.read("cmd/api/giant.toml");
-    assert!(toml.contains("deps = [\"//cmd/api:api\"]") && toml.contains("\"-t\", \"api\""), "{toml}");
+    assert!(toml.contains("rule = \"container_image\"") && toml.contains("deps = [\"//cmd/api:api\"]"), "{toml}");
+}
+
+#[test]
+fn images_build_with_docker_podman_or_buildah() {
+    let fake = "#!/bin/sh\necho \"${0##*/} $*\" >> \"$GIANT_ROOT/calls\"\n";
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            "[workspace]\n[task.image]\nrule = \"container_image\"\nimage = \"api\"\n\n\
+             [task.image-ci]\nrule = \"container_image\"\ndockerfile = \"Dockerfile.ci\"\ntool = \"docker buildx\"\n",
+        ),
+        ("only/podman", fake),
+        ("both/podman", fake),
+        ("both/docker", fake),
+    ]);
+    for f in ["only/podman", "both/podman", "both/docker"] {
+        fs::set_permissions(p.root().join(f), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let calls = || fs::read_to_string(p.root().join("calls")).unwrap_or_default();
+    let path = |dir: &str| format!("{}:/usr/bin:/bin", p.root().join(dir).display());
+    Run::from(p.cmd(&["image"]).env("PATH", path("only")).output().unwrap()).ok();
+    assert_eq!(calls(), "podman build -f Dockerfile -t api .\n");
+    fs::remove_file(p.root().join("calls")).unwrap();
+    // docker comes first when there's a choice, and `tool` picks one outright.
+    Run::from(p.cmd(&["-j1", "image", "image-ci"]).env("PATH", path("both")).output().unwrap()).ok();
+    assert_eq!(calls(), "docker build -f Dockerfile -t api .\ndocker buildx build -f Dockerfile.ci -t image-ci .\n");
 }
 
 #[test]

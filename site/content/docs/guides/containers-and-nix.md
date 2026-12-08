@@ -12,16 +12,21 @@ depends on it:
 
 ```toml,name=crates/api/giant.toml
 [task.image]
-description = "Build the api image"
+rule = "container_image"
 deps = ["//crates/api:api"]
-run = [["docker", "build", "-f", "Dockerfile", "-t", "api", "."]]
+image = "api"
 ```
 
-The build context is the Dockerfile's directory. If your Dockerfiles expect the repo root as the
-context, change `run` (init won't touch it again), for example with `dir = "//"` and
-`-f crates/api/Dockerfile`.
+`container_image` builds with the first of docker, podman and buildah on your PATH, so the same
+task works for a teammate who only has podman. To pick one, set `tool`; anything that takes
+`build -f <file> -t <image> .` works, like `tool = "docker buildx"` or `tool = "nerdctl"`. For a
+Dockerfile with another name, the task has `dockerfile = "Dockerfile.ci"`.
 
-Image tasks aren't cached by giant. The image lives in the Docker daemon, and Docker's layer cache
+The build context is the Dockerfile's directory. If your Dockerfiles expect the repo root as the
+context, replace the rule with your own `run` (init won't touch it again), for example
+`run = [["docker", "build", "-f", "crates/api/Dockerfile", "-t", "api", "."]]` with `dir = "//"`.
+
+Image tasks aren't cached by giant. The image lives in the container engine, whose layer cache
 already skips unchanged steps. To skip building and pushing an image that's already in a registry,
 tag it with `$GIANT_KEY` and add an
 [`exists` check](@/docs/concepts/caching.md#results-kept-elsewhere).

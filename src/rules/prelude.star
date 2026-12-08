@@ -591,8 +591,23 @@ def discover_meson(ctx):
             })
     return found
 
+# Image builders that take docker's `build -f file -t image .`, in order of preference.
+_CONTAINER_TOOLS = ["docker", "podman", "buildah"]
+
+def container_image(ctx):
+    """Build a container image (attrs: image, dockerfile, tool) with `tool`, like
+    "podman" or "docker buildx", or else the first of docker, podman and buildah
+    on the PATH."""
+    tool = ctx.attrs.get("tool") or ([t for t in _CONTAINER_TOOLS if ctx.which(t)] + ["docker"])[0]
+    image = ctx.attrs.get("image", ctx.name)
+    file = ctx.attrs.get("dockerfile", "Dockerfile")
+    return task(
+        description = "Build the {} image with {}".format(image, tool),
+        run = [tool.split(" ") + ["build", "-f", file, "-t", image, "."]],
+    )
+
 def discover_docker(ctx):
-    """A `docker build` task per Dockerfile. A COPY of a file named like a
+    """A `container_image` task per Dockerfile. A COPY of a file named like a
     binary that the cargo or go discoverer finds makes the image depend on it."""
     bins = {}
     # Without cargo or go their binaries are unknown, and images just don't depend on them.
@@ -610,7 +625,9 @@ def discover_docker(ctx):
         image = (base + "-" + variant if variant and variant != base else base).lower()
         copied = [s.rsplit("/", 1)[-1] for s in _copy_sources(ctx.read(path))]
         deps = sorted({bins[name]: None for name in copied if name in bins})
-        entry = {"description": "Build the {} image".format(image), "run": [["docker", "build", "-f", file, "-t", image, "."]]}
+        entry = {"rule": "container_image", "image": image}
+        if file != "Dockerfile":
+            entry["dockerfile"] = file
         if deps:
             entry["deps"] = deps
         _add(found, pkg, "image-" + variant if variant else "image", entry)
