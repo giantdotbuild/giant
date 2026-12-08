@@ -399,15 +399,19 @@ fn init_discovers_go_binaries() {
         ("go.mod", "module example.com/m\n"),
         (
             "fake/go",
-            "#!/bin/sh\necho \"{\\\"Dir\\\": \\\"$PWD/cmd/api\\\", \\\"ImportPath\\\": \\\"example.com/m/cmd/api\\\", \\\"Name\\\": \\\"main\\\"}\"\necho \"{\\\"Dir\\\": \\\"$PWD\\\", \\\"ImportPath\\\": \\\"example.com/m\\\", \\\"Name\\\": \\\"m\\\"}\"\n",
+            "#!/bin/sh\ncase \"$*\" in *'-C tool '*) echo \"{\\\"Dir\\\": \\\"$PWD/tool\\\", \\\"ImportPath\\\": \\\"example.com/tool\\\", \\\"Name\\\": \\\"main\\\"}\"; exit;; esac\n\
+             echo \"{\\\"Dir\\\": \\\"$PWD/cmd/api\\\", \\\"ImportPath\\\": \\\"example.com/m/cmd/api\\\", \\\"Name\\\": \\\"main\\\"}\"\necho \"{\\\"Dir\\\": \\\"$PWD\\\", \\\"ImportPath\\\": \\\"example.com/m\\\", \\\"Name\\\": \\\"m\\\"}\"\n",
         ),
         ("cmd/api/main.go", "package main\n"),
+        // A module with one package, which go list prints as a single object.
+        ("tool/go.mod", "module example.com/tool\n"),
+        ("tool/main.go", "package main\n"),
     ]);
     let go = p.root().join("fake/go");
     fs::set_permissions(&go, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", p.root().join("fake").display(), std::env::var("PATH").unwrap());
     let out = Run::from(p.cmd(&["init", "go"]).env("PATH", &path).output().unwrap()).ok();
-    assert!(out.stdout.contains("added //cmd/api:api"), "{}", out.all());
+    assert!(out.stdout.contains("added //cmd/api:api") && out.stdout.contains("added //tool:tool"), "{}", out.all());
     assert_eq!(p.read("cmd/api/giant.toml"), "[task.api]\nrule = \"go_binary\"\n");
 
     // An image copying the binary depends on it; copies between stages don't count.

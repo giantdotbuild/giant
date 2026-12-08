@@ -2,7 +2,7 @@
 #
 # ctx.name, ctx.package, ctx.attrs (the task's extra fields from giant.toml)
 # ctx.read(path), ctx.exists(path), ctx.glob(include, exclude = [])
-# ctx.env(name, default = ""), ctx.run(cmd, inputs = [], env = []), ctx.run_json(cmd, inputs = [], env = [])
+# ctx.env(name, default = ""), ctx.run(cmd, inputs = [], env = [], dir = ""), ctx.run_json(...)
 # relpath(path): an absolute path as a package-relative (or //) path
 # inside(path): whether an absolute path is inside the workspace
 
@@ -140,6 +140,11 @@ trap 'rm -rf "$d"' EXIT
 go build -o "$d/" "$@" || exit
 for p; do mkdir -p "$p/bin" && mv "$d/${p##*/}" "$p/bin/"; done"""
 
+def _go_list(ctx, args, **kwargs):
+    """`go list -json` as a list: one package prints a single object, not a stream."""
+    listed = ctx.run_json(["go", "list"] + args, **kwargs)
+    return listed if type(listed) == "list" else [listed]
+
 def _go_packages(ctx, pkg):
     """The packages `pkg` imports, then `pkg` itself, as `go list` prints them. For
     the package's own directory, one listing of its module serves every binary in it."""
@@ -147,13 +152,13 @@ def _go_packages(ctx, pkg):
     inputs = ["//**/*.go", "//**/go.mod", "//**/go.sum", "//**/go.work", "//**/go.work.sum"]
     gomod = ctx.run(["go", "env", "GOMOD"], inputs = ["//**/go.mod", "//**/go.work"], env = env).strip()
     if pkg == "." and gomod and inside(gomod):
-        listed = ctx.run_json(["go", "list", "-e", "-json", "-deps", "./..."], dir = relpath(_parent(gomod)), inputs = inputs, env = env)
+        listed = _go_list(ctx, ["-e", "-json", "-deps", "./..."], dir = relpath(_parent(gomod)), inputs = inputs, env = env)
         here = "//" + ctx.package if ctx.package else ""
         for p in listed:
             if inside(p["Dir"]) and relpath(p["Dir"]) == here:
                 index = {q["ImportPath"]: q for q in listed}
                 return [index[d] for d in p.get("Deps") or [] if d in index] + [p]
-    return ctx.run_json(["go", "list", "-json", "-deps", pkg], inputs = inputs, env = env)
+    return _go_list(ctx, ["-json", "-deps", pkg], inputs = inputs, env = env)
 
 def go_binary(ctx):
     """Build a Go main package. attrs: package (.), out (bin/<name>)."""
@@ -254,10 +259,7 @@ def discover_go(ctx):
         fail("go isn't on PATH, so Go modules weren't discovered")
     for mod in mods:
         dir = _parent(mod)
-        listed = ctx.run_json(
-            ["go", "list", "-C", dir or ".", "-json", "./..."],
-            inputs = ["**/*.go", "**/go.mod"],
-        )
+        listed = _go_list(ctx, ["-C", dir or ".", "-json", "./..."], inputs = ["**/*.go", "**/go.mod"])
         for p in listed:
             if p.get("Name") == "main":
                 _add(found, relpath(p["Dir"]), _go_name(p["ImportPath"]), {"rule": "go_binary"})
