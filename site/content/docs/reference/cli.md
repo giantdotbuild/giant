@@ -73,8 +73,8 @@ $ giant $(giant list | fzf | awk '{print $1}')
 
 `giant why <task>` says whether a task would run, and what changed since its last run. It also
 covers the task's dependencies. `giant log <task>` prints the output of the last run, failed
-or not, or of the cached run after a cache hit. A lone task without `inputs` gets the terminal, so
-there's nothing to keep for it.
+or not, or of the cached run after a cache hit, each command after a `$`. A lone task without
+`inputs` gets the terminal, so there's nothing to keep for it.
 
 ## watch
 

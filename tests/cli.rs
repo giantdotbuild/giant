@@ -312,7 +312,9 @@ fn why_explains() {
 fn log_replays_last_output() {
     let p = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
     p.run(&["count"]).ok();
-    assert_eq!(p.run(&["log", "gen"]).ok().stdout, "ran-gen\n");
+    // It starts with what ran.
+    let log = p.run(&["log", "gen"]).ok().stdout;
+    assert_eq!(log, "$ mkdir -p out && cat src/*.txt > out/all.txt && echo ran-gen\nran-gen\n");
 }
 
 #[test]
@@ -1259,7 +1261,7 @@ fn misses_that_share_a_batch_run_as_one_command() {
     // The batch's time shows once, on its lead.
     assert!(out.stderr.contains("a batch of 3"), "{}", out.stderr);
     assert_eq!(out.stderr.matches("batched with a:test").count(), 2, "{}", out.stderr);
-    assert_eq!(p.run(&["log", "//c:test"]).ok().stdout, "ok\n");
+    assert_eq!(p.run(&["log", "//c:test"]).ok().stdout, "$ sh t.sh a b c end\nok\n", "the batch's log");
     // Each task is cached under its own key.
     let out = p.run(&["//...:test"]).ok();
     assert!(!p.root().join("calls").exists(), "{}", out.all());

@@ -644,7 +644,12 @@ fn run_steps(ctx: &Ctx, job: &Job, io: Io, log: Option<&Mutex<Vec<u8>>>, key: Op
 
 fn run_step(ctx: &Ctx, job: &Job, step: &Step, io: Io, log: Option<&Mutex<Vec<u8>>>, key: Option<&str>) -> Result<()> {
     let task = job.label.to_string();
-    ctx.bus.emit(Event::Command { task: task.clone(), command: step.to_string() });
+    let line = step.to_string();
+    // The log says what ran, so `giant log` shows a batch's command too.
+    if let Some(log) = log {
+        log.lock().unwrap().extend_from_slice(format!("$ {line}\n").as_bytes());
+    }
+    ctx.bus.emit(Event::Command { task: task.clone(), command: line });
     let (prog, mut cmd) = command(job, step, key)?;
     ctx.jobserver.configure_make(&mut cmd);
     let status = match io {
