@@ -45,7 +45,16 @@ to the workspace root with `//`, and the crates that depend on it get them too:
 data = ["//sdks/python"]
 ```
 
-`cargo_binary` builds with `--release` by default; `profile = "dev"` changes that.
+`cargo_binary` builds with `--release` by default; `profile = "dev"` changes that. For another
+platform, set `target`, and `subcommand = "zigbuild"` to link with cargo-zigbuild:
+
+```toml,name=crates/cli/giant.toml
+[task.cli-linux-arm]
+rule = "cargo_binary"
+crate = "cli"
+target = "aarch64-unknown-linux-musl"
+subcommand = "zigbuild"
+```
 
 ## Running
 

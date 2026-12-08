@@ -2166,3 +2166,65 @@ fn colors_are_stripped_where_giant_shows_none() {
     let log = Run::from(p.cmd(&["log", "red"]).output().unwrap()).ok();
     assert!(log.stdout.contains("red") && !log.stdout.contains('\x1b'), "{:?}", log.all());
 }
+
+#[test]
+fn cargo_binaries_batch_by_profile_target_and_subcommand() {
+    let host = String::from_utf8(Command::new("rustc").arg("-vV").output().unwrap().stdout).unwrap();
+    let host = host.lines().find_map(|l| l.strip_prefix("host: ")).unwrap().to_string();
+    let manifest = |name: &str| format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
+        (".cargo/config.toml", "[alias]\nmybuild = \"build\"\n"),
+        ("giant.toml", "[task.all]\ndeps = ['//a:bin', '//b:bin', '//b:dev', '//b:host']\n"),
+        ("a/Cargo.toml", &manifest("a")),
+        ("a/src/main.rs", "fn main() {}\n"),
+        ("a/giant.toml", "[task.bin]\nrule = 'cargo_binary'\ncrate = 'a'\n"),
+        ("b/Cargo.toml", &format!("{}[[bin]]\nname = \"b-tool\"\npath = \"src/main.rs\"\n", manifest("b"))),
+        ("b/src/main.rs", "fn main() {}\n"),
+        (
+            "b/giant.toml",
+            &format!(
+                "[task.bin]\nrule = 'cargo_binary'\ncrate = 'b'\nbin = 'b-tool'\n\
+                 [task.dev]\nrule = 'cargo_binary'\ncrate = 'b'\nbin = 'b-tool'\nprofile = 'dev'\n\
+                 [task.host]\nrule = 'cargo_binary'\ncrate = 'b'\nbin = 'b-tool'\ntarget = '{host}'\nsubcommand = 'mybuild'\n"
+            ),
+        ),
+    ]);
+    let commands = |args: &[&str]| -> Vec<String> {
+        let out = p.run(&[&["--events", "-"], args].concat()).ok();
+        let mut c: Vec<String> = out
+            .stdout
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|e| e["event"] == "command")
+            .map(|e| e["command"].as_str().unwrap().to_string())
+            .collect();
+        c.sort();
+        c
+    };
+    assert_eq!(
+        commands(&["all"]),
+        [
+            "cargo build --release -p a --bin a -p b --bin b-tool --keep-going".to_string(),
+            "cargo build -p b --bin b-tool --keep-going".into(),
+            format!("cargo mybuild --release --target {host} -p b --bin b-tool --keep-going"),
+        ]
+    );
+    for bin in
+        ["target/release/a", "target/release/b-tool", "target/debug/b-tool", &format!("target/{host}/release/b-tool")]
+    {
+        assert!(p.root().join(bin).is_file(), "{bin}");
+    }
+    assert!(commands(&["all"]).is_empty(), "all cached");
+    // A binary that's gone comes back from the cache.
+    std::fs::remove_file(p.root().join("target/release/a")).unwrap();
+    assert!(commands(&["//a:bin"]).is_empty());
+    assert!(p.root().join("target/release/a").is_file());
+    // A build error fails its binary alone: the other one in the batch is built and cached.
+    p.write("a/src/main.rs", "fn main() { let _: u8 = \"\"; }\n");
+    p.write("b/src/main.rs", "fn main() { println!(); }\n");
+    let out = p.run(&["//...:bin"]);
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("✗ a:bin") && !out.stderr.contains("✗ b:bin"), "{}", out.stderr);
+    assert!(commands(&["//b:bin"]).is_empty(), "b was built in the batch");
+}

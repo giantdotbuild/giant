@@ -67,46 +67,60 @@ def _profile(ctx):
     return (["--profile", profile], profile)
 
 def cargo_binary(ctx):
-    """Build a binary with cargo. attrs: crate, bin, profile (release)."""
+    """Build a binary with cargo; binaries that miss the cache together build in one cargo command.
+    attrs: crate, bin, profile (release), target (the host's), subcommand (build), as in `cargo zigbuild`."""
     crate = ctx.attrs.get("crate", ctx.name)
     bin = ctx.attrs.get("bin", crate)
     flags, dir = _profile(ctx)
+    target = ctx.attrs.get("target")
+    if target:
+        flags = flags + ["--target", target]
+        dir = target + "/" + dir
     meta = _cargo_metadata(ctx)
     if not [t for p in meta["packages"] if p["name"] == crate for t in p["targets"] if t["name"] == bin and "bin" in t["kind"]]:
         fail("crate `{}` has no binary `{}`".format(crate, bin))
-    target = meta["target_directory"]
-    if not inside(target):
-        fail("cargo's target directory {} is outside the workspace, so giant can't cache its binaries; use a `run` task instead".format(target))
-    out = target + "/" + dir + "/" + bin
-    return task(
-        description = "cargo build {} ({})".format(bin, dir),
-        run = [["cargo", "build"] + flags + ["-p", crate, "--bin", bin]],
-        inputs = _cargo_inputs(meta, crate),
+    target_dir = meta["target_directory"]
+    if not inside(target_dir):
+        fail("cargo's target directory {} is outside the workspace, so giant can't cache its binaries; use a `run` task instead".format(target_dir))
+    out = target_dir + "/" + dir + "/" + bin
+    cmd = ["cargo", ctx.attrs.get("subcommand", "build")] + flags
+    return _cargo_batched(
+        ctx,
+        cmd,
+        ["--keep-going"],
+        failed = _CARGO_KEEP_GOING_FAILED,
+        meta = meta,
+        each = ["--bin", bin],
+        description = "{} {} ({})".format(" ".join(cmd[:2]), bin, dir),
         outputs = [relpath(out)],
         depfile = relpath(out + ".d"),
     )
 
-def _cargo_batched(ctx, cmd, after = [], config = [], failed = None):
-    """`cmd -p crate after`, run from the cargo workspace root, so the crates that
+def _cargo_batched(ctx, cmd, after = [], config = [], failed = None, meta = None, each = [], **fields):
+    """`cmd -p crate each after`, run from the cargo workspace root, so the crates that
     miss the cache together share one cargo command. config: files at that root it
-    reads. failed: how the output names a failing crate, as `batch.failed`."""
+    reads. failed: how the output names a failing crate, as `batch.failed`. fields:
+    more `task()` fields."""
     crate = ctx.attrs.get("crate", ctx.name)
-    meta = _cargo_metadata(ctx)
+    meta = meta or _cargo_metadata(ctx)
     root = meta["workspace_root"]
-    batch = {"group": " ".join(cmd), "run": cmd, "each": ["-p", crate], "after": after}
+    each = ["-p", crate] + each
+    batch = {"group": " ".join(cmd), "run": cmd, "each": each, "after": after}
     if failed:
         batch.update(id = crate, failed = failed)
+    fields.setdefault("description", " ".join(cmd + each))
     return task(
-        description = " ".join(cmd + ["-p", crate]),
-        run = [cmd + ["-p", crate] + after],
+        run = [cmd + each + after],
         dir = relpath(root),
         inputs = _cargo_inputs(meta, crate) + [relpath(root + "/" + f) for f in config],
         batch = batch,
+        **fields
     )
 
 # cargo names a crate that failed to build. Build errors stop other crates
 # building too, unless cargo runs with --keep-going.
 _CARGO_BUILD_FAILED = r"^error: could not compile `([^`]+)`"
+_CARGO_KEEP_GOING_FAILED = {"pattern": _CARGO_BUILD_FAILED, "exit": [101]}
 
 # A nextest failure, crash or timeout names the test's binary, `crate` or
 # `crate::name`. Exit code 100 means tests failed; on others, such as a build
@@ -137,8 +151,7 @@ def cargo_test(ctx):
 def cargo_clippy(ctx):
     """Lint a crate with clippy, warnings as errors; cached like cargo_test. attrs: crate."""
     after = ["--all-targets", "--keep-going", "--", "-D", "warnings"]
-    failed = {"pattern": _CARGO_BUILD_FAILED, "exit": [101]}
-    return _cargo_batched(ctx, ["cargo", "clippy"], after, ["clippy.toml", ".clippy.toml"], failed)
+    return _cargo_batched(ctx, ["cargo", "clippy"], after, ["clippy.toml", ".clippy.toml"], _CARGO_KEEP_GOING_FAILED)
 
 # Builds the main packages it's given in one go, then moves each binary to
 # bin/ in its package. go names a binary after its directory.

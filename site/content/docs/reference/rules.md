@@ -8,7 +8,7 @@ weight = 2
 
 | Rule | Attributes | What it does |
 |---|---|---|
-| `cargo_binary` | `crate` (task name), `bin` (crate), `profile` (`release`) | `cargo build -p crate --bin bin`. Inputs: the crate and every local crate it depends on, plus `Cargo.lock`, the workspace's cargo config and the files their `Cargo.toml` lists under `[package.metadata.giant] data`. Uses cargo's dep file. |
+| `cargo_binary` | `crate` (task name), `bin` (crate), `profile` (`release`), `target`, `subcommand` (`build`) | `cargo build -p crate --bin bin`, with `--target target` when set. `subcommand = "zigbuild"` runs `cargo zigbuild` instead. Inputs: the crate and every local crate it depends on, plus `Cargo.lock`, the workspace's cargo config and the files their `Cargo.toml` lists under `[package.metadata.giant] data`. Uses cargo's dep file. |
 | `cargo_test` | `crate` (task name), `runner` (`cargo`) | `cargo test -p crate --no-fail-fast`, with the same inputs. With `runner = "nextest"`, `cargo nextest run -p crate --no-tests=pass --no-fail-fast`, which skips doctests and runs every test binary in parallel. A failed batch reads the failing tests and build errors from the output instead of rerunning each crate |
 | `cargo_clippy` | `crate` (task name) | `cargo clippy -p crate --all-targets --keep-going -- -D warnings`, with the same inputs plus `clippy.toml`. A failed batch reads the failing crates from the output |
 | `go_binary` | `package` (`.`), `out` (`bin/<task name>`) | `go build -o out package`. Inputs: the files of every package it imports from your module or from modules `replace`d by a directory in the workspace, plus their `go.mod` and `go.sum`, and `go.work`. Binaries of one module that need building [batch](@/docs/concepts/caching.md#batches) into one `go build`, unless `package` or `out` is set |
@@ -20,9 +20,10 @@ weight = 2
 
 `profile` takes `release`, `dev` (or `debug`), or the name of a custom cargo profile.
 
-`cargo_test` and `cargo_clippy` run from the cargo workspace root and
+`cargo_binary`, `cargo_test` and `cargo_clippy` run from the cargo workspace root and
 [batch](@/docs/concepts/caching.md#batches): when several crates miss the cache at once, one
-`cargo test -p a -p b` runs instead of one cargo per crate.
+`cargo test -p a -p b` runs instead of one cargo per crate. Binaries batch with the others of the
+same profile, target and subcommand.
 
 ```toml,name=crates/api/giant.toml
 [task.apid]
