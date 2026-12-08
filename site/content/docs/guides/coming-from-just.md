@@ -19,6 +19,14 @@ deploy = "just deploy"
 Nothing changes for anyone who keeps typing `just`. That's a reasonable way to start: move recipes
 over one at a time, when one gets slow enough to be worth caching.
 
+When a discoverer finds a cached task under a wrapped recipe's name, like `test` in a Python or
+Node project, init says so instead of replacing your recipe:
+
+```console
+$ giant init
+note: //:test is a plain command; delete it for the cached one giant init found, or add it to ignore_discovered
+```
+
 ## What carries over
 
 The argument syntax is just's (`{{name}}`, `name=default`, `*rest`, `+rest`), so most recipes move

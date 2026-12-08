@@ -23,8 +23,8 @@ struct Guess {
 fn guesses(dir: &Path) -> Vec<Guess> {
     let has = |f: &str| dir.join(f).exists();
     let g = |name, desc, run| Guess { name, desc, run };
-    // The cargo and go discoverers add cached tasks per crate and module, so
-    // the starter only has the rest.
+    // The discoverers add cached tasks per crate, module and package, so the
+    // starter only has the rest.
     if has("Cargo.toml") {
         return vec![g("fmt", "Format the code", "cargo fmt")];
     }
@@ -32,20 +32,16 @@ fn guesses(dir: &Path) -> Vec<Guess> {
         return vec![g("lint", "Vet the code", "go vet ./..."), g("fmt", "Format the code", "gofmt -w .")];
     }
     if has("package.json") {
-        let (install, build, test) = if has("pnpm-lock.yaml") {
-            ("pnpm install", "pnpm run build", "pnpm test")
+        let install = if has("pnpm-lock.yaml") {
+            "pnpm install"
         } else if has("yarn.lock") {
-            ("yarn install", "yarn build", "yarn test")
+            "yarn install"
         } else if has("bun.lockb") || has("bun.lock") {
-            ("bun install", "bun run build", "bun test")
+            "bun install"
         } else {
-            ("npm install", "npm run build", "npm test")
+            "npm install"
         };
-        return vec![
-            g("install", "Install dependencies", install),
-            g("build", "Build", build),
-            g("test", "Run the tests", test),
-        ];
+        return vec![g("install", "Install dependencies", install)];
     }
     Vec::new()
 }
@@ -231,7 +227,12 @@ pub fn run(dir: &Path, only: &[String], check: bool) -> Result<i32> {
         let file = pkg.abs(&ws.root).join(FILE_NAME);
         let context = || format!("adding tasks to {}", file.display());
         let text = read_or_empty(&file).with_context(context)?;
-        let (doc, added) = add_tasks(&text, tasks).with_context(context)?;
+        let (doc, added, hidden) = add_tasks(&text, tasks).with_context(context)?;
+        for name in hidden {
+            println!(
+                "note: //{pkg}:{name} is a plain command; delete it for the cached one giant init found, or add it to ignore_discovered"
+            );
+        }
         if added.is_empty() {
             continue;
         }
@@ -313,8 +314,10 @@ fn discoverers(configured: &[String], only: &[String]) -> Result<Vec<String>> {
 }
 
 /// Add the tasks not already in a giant.toml, or in its `ignore_discovered`,
-/// keeping its comments and layout. Returns the new text and the names added.
-fn add_tasks(text: &str, tasks: BTreeMap<String, serde_json::Value>) -> Result<(String, Vec<String>)> {
+/// keeping its comments and layout. Returns the new text, the names added, and
+/// the names of plain commands, like a wrapped `make test`, standing where a
+/// cached task was found.
+fn add_tasks(text: &str, tasks: BTreeMap<String, serde_json::Value>) -> Result<(String, Vec<String>, Vec<String>)> {
     let ignored = Config::parse(text)?.ignore_discovered;
     let mut doc: DocumentMut = text.parse()?;
     let table = doc.entry("task").or_insert_with(|| {
@@ -323,9 +326,15 @@ fn add_tasks(text: &str, tasks: BTreeMap<String, serde_json::Value>) -> Result<(
         toml_edit::Item::Table(t)
     });
     let table = table.as_table_mut().context("`task` must be a table")?;
-    let mut added = Vec::new();
+    let (mut added, mut hidden) = (Vec::new(), Vec::new());
     for (name, entry) in tasks {
-        if table.contains_key(&name) || ignored.iter().any(|i| i == "*" || *i == name) {
+        if ignored.iter().any(|i| i == "*" || *i == name) {
+            continue;
+        }
+        if let Some(existing) = table.get(&name) {
+            if existing.is_str() && entry.get("rule").is_some() {
+                hidden.push(name);
+            }
             continue;
         }
         let item = match entry {
@@ -340,7 +349,7 @@ fn add_tasks(text: &str, tasks: BTreeMap<String, serde_json::Value>) -> Result<(
         table.insert(&name, item);
         added.push(name);
     }
-    Ok((doc.to_string(), added))
+    Ok((doc.to_string(), added, hidden))
 }
 
 #[cfg(test)]
@@ -402,10 +411,23 @@ mod tests {
     fn add_tasks_skips_existing_and_ignored() {
         let tasks: BTreeMap<_, _> =
             ["a", "b", "c"].map(|n| (n.to_string(), serde_json::json!(format!("echo {n}")))).into();
-        let (text, added) = add_tasks("ignore_discovered = [\"b\"]\n[task]\na = \"mine\"\n", tasks.clone()).unwrap();
+        let (text, added, _) = add_tasks("ignore_discovered = [\"b\"]\n[task]\na = \"mine\"\n", tasks.clone()).unwrap();
         assert_eq!(added, ["c"]);
         assert_eq!(text, "ignore_discovered = [\"b\"]\n[task]\na = \"mine\"\nc = \"echo c\"\n");
         assert!(add_tasks("ignore_discovered = [\"*\"]\n", tasks).unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn add_tasks_names_plain_commands_hiding_cached_tasks() {
+        let cached = serde_json::json!({"rule": "python_tool", "tool": "pytest"});
+        let tasks: BTreeMap<_, _> = [("test".to_string(), cached.clone()), ("lint".to_string(), cached)].into();
+        let text = "[task]\ntest = \"make test\"\n[task.lint]\nrun = \"ruff check\"\n";
+        let (_, added, hidden) = add_tasks(text, tasks.clone()).unwrap();
+        assert!(added.is_empty());
+        assert_eq!(hidden, ["test"]);
+        assert!(
+            add_tasks("ignore_discovered = [\"test\"]\n[task]\ntest = \"make test\"\n", tasks).unwrap().2.is_empty()
+        );
     }
 
     #[test]

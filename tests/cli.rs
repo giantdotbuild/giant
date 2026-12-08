@@ -350,9 +350,11 @@ fn dry_run_prints_plan() {
 
 #[test]
 fn init_creates_config() {
-    let p = Project::new(&[("package.json", "{}")]);
+    let p = Project::new(&[("package.json", r#"{"scripts": {"test": "vitest"}}"#)]);
     p.run(&["init"]).ok();
-    assert!(p.read("giant.toml").contains("npm test"));
+    // The starter installs; the root package's test is the node discoverer's, cached.
+    let toml = p.read("giant.toml");
+    assert!(toml.contains("npm install") && toml.contains("[task.test]\nrule = \"node_script\""), "{toml}");
     p.run(&["init"]).ok();
 }
 
