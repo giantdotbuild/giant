@@ -32,13 +32,14 @@ A rule returns one `task(...)` or a list of them.
 | `ctx.glob(include, exclude = [])` | Matching files, relative to the package |
 | `ctx.env(name, default = "")` | An environment variable |
 | `ctx.which(name)` | Whether a program is on `PATH` |
-| `ctx.run(cmd, inputs = [], env = [])` | Run a command in the package directory and return stdout |
-| `ctx.run_json(cmd, inputs = [], env = [])` | The same, parsed as JSON (a stream of JSON values becomes a list) |
+| `ctx.run(cmd, inputs = [], env = [], dir = "")` | Run a command in `dir` (the package directory by default) and return stdout |
+| `ctx.run_json(cmd, inputs = [], env = [], dir = "")` | The same, parsed as JSON (a stream of JSON values becomes a list) |
 
 Paths are relative to the package; `//` makes them workspace-relative. Everything `ctx` reads is
 recorded, and a rule only runs again when something it read changes. `ctx.run` results are cached
-on the command, the content of `inputs`, the workspace path, `PATH`, and the values of the variables
-named in `env` (say `["CARGO_TARGET_DIR"]`).
+on the command, its directory, the content of `inputs`, the workspace path, `PATH`, and the values
+of the variables named in `env` (say `["CARGO_TARGET_DIR"]`). Rules in different packages that run
+the same command in the same `dir`, such as `"//"`, share one result.
 
 ## Other globals
 

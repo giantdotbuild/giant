@@ -469,6 +469,19 @@ fn rule_command_results_stay_with_their_checkout() {
 }
 
 #[test]
+fn rule_commands_can_run_elsewhere() {
+    let rule = "def where(ctx):\n    return task(run = 'echo ' + ctx.run(['pwd'], dir = '//').strip() + ' ' + ctx.run(['pwd']).strip())\n";
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        ("sub/giant.toml", "[task.where]\nrule = '//r.star:where'\n"),
+        ("r.star", rule),
+    ]);
+    let root = p.root().canonicalize().unwrap();
+    let out = p.run(&["//sub:where"]).ok();
+    assert!(out.stdout.contains(&format!("{} {}/sub", root.display(), root.display())), "{}", out.all());
+}
+
+#[test]
 fn rule_backed_task() {
     let p = Project::new(&[
         ("giant.toml", "[workspace]\n"),

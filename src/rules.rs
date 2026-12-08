@@ -181,12 +181,14 @@ impl Recorder {
         Ok(rel)
     }
 
-    fn run(&self, cmd: &[String], inputs: &[String], env: &[String]) -> Result<Vec<u8>> {
+    /// `dir` is where it runs, the package when empty.
+    fn run(&self, cmd: &[String], inputs: &[String], env: &[String], dir: &str) -> Result<Vec<u8>> {
         let (prog, args) = cmd.split_first().context("run: empty command")?;
         let inputs = self.ws_paths(inputs)?;
-        let key = run_key(&self.root, &self.hasher, cmd, &self.pkg, &inputs, env)?;
+        let cwd = if dir.is_empty() { self.pkg.to_string() } else { self.ws_path(dir)? };
+        let key = run_key(&self.root, &self.hasher, cmd, &cwd, &inputs, env)?;
         let env = env.to_vec();
-        self.record(Read::Run { key: key.clone(), cmd: cmd.to_vec(), cwd: self.pkg.to_string(), inputs, env });
+        self.record(Read::Run { key: key.clone(), cmd: cmd.to_vec(), cwd: cwd.clone(), inputs, env });
         if let Some(stdout) =
             self.store.get_action(&key).and_then(|r| r.log).and_then(|h| self.store.read_blob(&h).ok())
         {
@@ -194,7 +196,7 @@ impl Recorder {
         }
         let out = Command::new(prog)
             .args(args)
-            .current_dir(self.root.join(&self.pkg))
+            .current_dir(self.root.join(&cwd))
             .output()
             .with_context(|| format!("running `{}`", cmd.join(" ")))?;
         if !out.status.success() {
@@ -299,15 +301,17 @@ fn primitives(builder: &mut GlobalsBuilder) {
         Ok(files::on_path(name))
     }
 
-    /// Run a command in the package directory and return its stdout. Cached
-    /// on the command, the hashes of `inputs`, PATH and the variables in `env`.
+    /// Run a command in `dir` (the package directory by default) and return its
+    /// stdout. Cached on the command, `dir`, the hashes of `inputs`, PATH and the
+    /// variables in `env`.
     fn run(
         cmd: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] inputs: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] env: UnpackList<String>,
+        #[starlark(require = named, default = "")] dir: &str,
         eval: &mut Evaluator,
     ) -> anyhow::Result<String> {
-        let out = recorder(eval)?.run(&cmd.items, &inputs.items, &env.items)?;
+        let out = recorder(eval)?.run(&cmd.items, &inputs.items, &env.items, dir)?;
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
@@ -316,9 +320,10 @@ fn primitives(builder: &mut GlobalsBuilder) {
         cmd: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] inputs: UnpackList<String>,
         #[starlark(require = named, default = UnpackList::default())] env: UnpackList<String>,
+        #[starlark(require = named, default = "")] dir: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let out = recorder(eval)?.run(&cmd.items, &inputs.items, &env.items)?;
+        let out = recorder(eval)?.run(&cmd.items, &inputs.items, &env.items, dir)?;
         Ok(eval.heap().alloc(parse_json(&out)?))
     }
 
