@@ -1410,7 +1410,8 @@ fn cargo_tests_and_lints_of_changed_crates_batch() {
     // A lint in a fails it alone: b passes in the batch without running again.
     p.write("a/src/lib.rs", "pub fn f() {\n    let unused = 1;\n}\n");
     p.write("b/src/lib.rs", "pub fn g() {}\n");
-    let out = p.run(&["--events", "-", "//...:clippy"]);
+    // Colored output, as in CI, still names the crate.
+    let out = Run::from(p.cmd(&["--events", "-", "//...:clippy"]).env("CARGO_TERM_COLOR", "always").output().unwrap());
     assert_ne!(out.code, 0);
     assert_eq!(out.stdout.matches("\"event\":\"command\"").count(), 1, "{}", out.stderr);
     assert!(commands(&["//b:clippy"]).is_empty(), "b passed");
@@ -1733,7 +1734,12 @@ fn the_jobserver_is_a_named_pipe_unless_make_is_older_than_4_4() {
     let old = flags("4.3");
     assert!(old.contains("--jobserver-auth=") && !old.contains("fifo:"), "{old}");
     let new = flags("4.4.1");
-    assert!(new.contains("--jobserver-auth=fifo:") && new.contains("took"), "{new}");
+    if cfg!(target_os = "linux") {
+        assert!(new.contains("--jobserver-auth=fifo:") && new.contains("took"), "{new}");
+    } else {
+        // Only Linux reopens /dev/fd/R as the pipe itself; elsewhere it's read-only.
+        assert!(new.contains("--jobserver-auth=") && !new.contains("fifo:"), "{new}");
+    }
 }
 
 #[test]

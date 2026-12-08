@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -536,7 +536,10 @@ fn run_batch(ctx: &Ctx, members: Vec<Member>) -> (Vec<(usize, Finished)>, Vec<Ve
 /// output names no task, or one that isn't in the batch.
 fn named_failures(members: &[Member], log: &[u8], sf: StepFailed) -> Option<(BTreeSet<String>, bool)> {
     let f = members[0].batch().failed.as_ref()?;
+    // Patterns match the text, not the colors, as with CARGO_TERM_COLOR=always in CI.
+    static COLOR: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("\x1b\\[[0-9;]*m").expect("valid"));
     let log = String::from_utf8_lossy(log);
+    let log = COLOR.replace_all(&log, "");
     let named: BTreeSet<String> = log
         .lines()
         .filter_map(|l| Some(f.pattern.captures(l)?.iter().skip(1).flatten().next()?.as_str().to_string()))
@@ -645,9 +648,11 @@ fn collect_outputs(store: &Store, root: &Path, patterns: &[String]) -> Result<Ve
 
 /// Whether the `make` on the PATH reads a jobserver passed as a named pipe, as
 /// ninja needs it. GNU make before 4.4 stops on one; no make at all is fine.
-/// Asked when the first command starts, so cached runs skip it.
+/// Asked when the first command starts, so cached runs skip it. Linux only: the
+/// pipe is named as `/dev/fd/R`, which elsewhere opens a read-only copy of the
+/// descriptor, so tokens couldn't be given back.
 fn make_reads_fifo() -> bool {
-    if !cfg!(unix) {
+    if !cfg!(target_os = "linux") {
         return false;
     }
     let out = std::process::Command::new("make").arg("--version").output().map(|o| o.stdout).unwrap_or_default();

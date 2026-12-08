@@ -146,9 +146,9 @@ same pool: `giant -j 8` with three cargo builds runs at most eight compilers in 
 its own `-j` ignores the pool, except ctest, which treats it as an upper limit. Tasks get the
 run's `-j` in `$GIANT_JOBS` for that. For tools without jobserver support, set `cpus` on the task.
 
-The jobserver is passed as a named pipe, which ninja needs. If the `make` on your `PATH` is a GNU
-make older than 4.4, which stops on a named pipe, it's passed as two file descriptors instead, and
-ninja runs with its own `-j`.
+On Linux, the jobserver is passed as a named pipe, which ninja needs. If the `make` on your `PATH`
+is a GNU make older than 4.4, which stops on a named pipe, it's passed as two file descriptors
+instead, as it always is on macOS, and ninja runs with its own `-j`.
 
 ## Exit codes and Ctrl-C
 

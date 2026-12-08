@@ -51,6 +51,6 @@ existing `build/` keeps what it had; delete it once to switch. See
 
 ## Parallelism
 
-ninja and make take slots from giant's jobserver, so `giant -j 8` runs at most eight compilers
-across every task. ctest reads the jobserver too and gets giant's `-j` as its upper limit.
+make, and ninja on Linux, take slots from giant's jobserver, so `giant -j 8` runs at most eight
+compilers across every task. ctest reads the jobserver too and gets giant's `-j` as its upper limit.
 `meson test` doesn't read it, so its task takes every slot with `cpus = "all"` and runs alone.
