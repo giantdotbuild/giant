@@ -304,8 +304,8 @@ def _node_outputs(manifest):
     return [d for d in _NODE_OUTPUTS if d in dirs]
 
 def node_script(ctx):
-    """Run a package.json script, cached on the package's files, the lock file and
-    the local packages it depends on, after their builds. attrs: script (task name), outputs."""
+    """Run a package.json script, cached on the package's files, the lock file, shared
+    config in the directories above it and the local packages it depends on, after their builds. attrs: script (task name), outputs."""
     script = ctx.attrs.get("script", ctx.name)
     here = ctx.package
     packages = {}
@@ -314,7 +314,7 @@ def node_script(ctx):
         dir = _parent(path)
         packages[manifest.get("name") or dir] = (dir, manifest)
     lock, runner = _nearest_lock(ctx, here, _NODE_LOCKS, "npm run")
-    inputs = ["**"] + (["//" + lock] if lock else [])
+    inputs = ["**"] + (["//" + lock] if lock else []) + _node_shared_config(here)
     deps = []
     queue = [ctx.read_json("package.json")]
     seen = {}
@@ -339,6 +339,22 @@ def node_script(ctx):
         outputs = ctx.attrs.get("outputs", []),
         deps = deps,
     )
+
+# Config members pick up from the directories above them: tsconfig `extends`, and the
+# root configs eslint, prettier, babel and browserslist look for.
+_NODE_SHARED_CONFIG = [
+    "package.json", "tsconfig*.json", ".npmrc", ".browserslistrc", ".eslintrc*", "eslint.config.*",
+    ".prettierrc*", "prettier.config.*", ".babelrc*", "babel.config.*", "biome.json*",
+]
+
+def _node_shared_config(dir):
+    """Patterns for `_NODE_SHARED_CONFIG` in each directory above workspace-relative `dir`."""
+    parts = dir.split("/") if dir else []
+    return [
+        "//" + "/".join(parts[:i] + [p])
+        for i in reversed(range(len(parts)))
+        for p in _NODE_SHARED_CONFIG
+    ]
 
 def _node_workspace_globs(ctx, prefix, manifest):
     """The member globs of a workspace root: `workspaces` in package.json, or the

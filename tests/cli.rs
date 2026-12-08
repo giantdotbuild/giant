@@ -1639,6 +1639,8 @@ fn node_scripts_are_cached_on_their_package_and_local_deps() {
         ("giant.toml", "[workspace]\n"),
         ("pnpm-lock.yaml", ""),
         (".gitignore", "dist\n"),
+        ("tsconfig.base.json", "{}"),
+        ("README.md", ""),
         ("lib/package.json", &pkg("lib", r#", "types": "types/index.d.ts""#)),
         // Committed, so source rather than build output.
         ("lib/types/index.d.ts", ""),
@@ -1676,6 +1678,13 @@ fn node_scripts_are_cached_on_their_package_and_local_deps() {
     p.write("app/src/a.js", "2");
     run(&["//app:test"]);
     assert_eq!(calls(), "app test\n");
+    // Shared config at the root reruns members; other root files don't.
+    p.write("tsconfig.base.json", "{\"strict\": true}");
+    run(&["//app:test"]);
+    assert_eq!(calls(), "lib build\napp test\n");
+    p.write("README.md", "docs");
+    run(&["//app:test"]);
+    assert_eq!(calls(), "");
     // A build's outputs come back from the cache.
     fs::remove_dir_all(p.root().join("lib/dist")).unwrap();
     run(&["//lib:build"]);
