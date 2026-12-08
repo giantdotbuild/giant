@@ -3,6 +3,7 @@
 //! It speaks the same layout the client uses (`GET`/`PUT` of `ac/<aa>/<key>.json`
 //! and `cas/<aa>/<hash>`), verifies blob hashes on upload, and optionally
 //! requires bearer tokens: one for reading and writing, one for reading only.
+//! It also holds sccache's entries and Gradle's HTTP build cache.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -11,6 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 
 use crate::files;
 
@@ -55,6 +58,8 @@ fn valid_path(p: &str) -> bool {
         ["sccache", a, b, c, name] => {
             [a, b, c].iter().all(|s| s.len() == 1) && hex(name) && name.starts_with(&format!("{a}{b}{c}"))
         }
+        // Gradle's HTTP build cache, with `url = "<server>/gradle/"`.
+        ["gradle", key] => key.len() > 2 && hex(key),
         _ => false,
     }
 }
@@ -110,7 +115,15 @@ fn respond(mut stream: &TcpStream, status: &str, body: &[u8]) -> Result<()> {
 fn handle(stream: TcpStream, dir: &Path, tokens: &Tokens) -> Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
     let mut req = read_head(BufReader::new(&stream))?;
-    let sent = |t: &Option<String>| t.as_ref().is_some_and(|t| req.auth.as_deref() == Some(&format!("Bearer {t}")));
+    // Gradle can only send Basic auth, so there the token is the password.
+    let password = req.auth.as_deref().and_then(|a| {
+        let cred = String::from_utf8(B64.decode(a.strip_prefix("Basic ")?).ok()?).ok()?;
+        Some(cred.split_once(':')?.1.to_string())
+    });
+    let sent = |t: &Option<String>| {
+        t.as_ref()
+            .is_some_and(|t| req.auth.as_deref() == Some(&format!("Bearer {t}")) || password.as_deref() == Some(t))
+    };
     let can_write = tokens.write.is_none() || sent(&tokens.write);
     let can_read = can_write || sent(&tokens.read);
     let allowed = if req.method == "PUT" { can_write } else { can_read };
@@ -120,7 +133,10 @@ fn handle(stream: TcpStream, dir: &Path, tokens: &Tokens) -> Result<()> {
     if !valid_path(&req.path) {
         return respond(&stream, "404 Not Found", b"");
     }
-    let file = dir.join(&req.path);
+    let file = match req.path.strip_prefix("gradle/") {
+        Some(key) => dir.join("gradle").join(&key[..2]).join(key),
+        None => dir.join(&req.path),
+    };
     match req.method.as_str() {
         "GET" | "HEAD" => match std::fs::read(&file) {
             Ok(bytes) if req.method == "GET" => {
@@ -193,6 +209,9 @@ mod tests {
         assert!(valid_path("sccache/.sccache_check"));
         assert!(!valid_path("sccache/b/e/f/abc"));
         assert!(!valid_path("sccache/b/e/../bef"));
+        assert!(valid_path("gradle/0a1b2c3d4e5f"));
+        assert!(!valid_path("gradle/../ac"));
+        assert!(!valid_path("gradle/a"));
     }
 
     /// Sends `head` (and `body`) to `handle` over a real socket and returns the status line.
@@ -225,6 +244,17 @@ mod tests {
         let shard = tmp.path().join("cas").join(&hash[..2]);
         let names: Vec<_> = std::fs::read_dir(&shard).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, [std::ffi::OsString::from(&hash)], "no temporary files left");
+
+        // Gradle's HTTP build cache: flat keys, stored in shards, and Basic auth with the token as password.
+        let entry = "PUT /gradle/0a1b2c HTTP/1.1\r\nContent-Length: 2\r\n\r\n";
+        assert_eq!(exchange(tmp.path(), none(), entry, b"hi"), "HTTP/1.1 201 Created");
+        assert_eq!(std::fs::read(tmp.path().join("gradle/0a/0a1b2c")).unwrap(), b"hi");
+        assert_eq!(exchange(tmp.path(), none(), "GET /gradle/0a1b2c HTTP/1.1\r\n\r\n", b""), "HTTP/1.1 200 OK");
+        let basic =
+            |cred: &str| format!("GET /gradle/0a1b2c HTTP/1.1\r\nAuthorization: Basic {}\r\n\r\n", B64.encode(cred));
+        let locked = || Tokens { write: Some("w".into()), read: None };
+        assert_eq!(exchange(tmp.path(), locked(), &basic("gradle:w"), b""), "HTTP/1.1 200 OK");
+        assert_eq!(exchange(tmp.path(), locked(), &basic("gradle:nope"), b""), "HTTP/1.1 401 Unauthorized");
 
         let long = format!("GET /cas/ab/ab HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(20_000));
         assert_eq!(exchange(tmp.path(), none(), &long, b""), "");

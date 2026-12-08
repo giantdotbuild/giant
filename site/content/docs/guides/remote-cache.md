@@ -113,6 +113,28 @@ task keys, so machines with and without it share task results. With an S3 remote
 Outside giant, the same works by hand: `GOCACHEPROG="giant cache gocacheprog"` for go, and
 `SCCACHE_WEBDAV_ENDPOINT=<server>/sccache` with `SCCACHE_WEBDAV_TOKEN` for sccache.
 
+## Gradle
+
+A giant server is also a Gradle HTTP build cache, at `<server>/gradle/`. Gradle sends the token as
+the password of Basic auth; the username can be anything:
+
+```kotlin,name=settings.gradle.kts
+buildCache {
+    remote<HttpBuildCache> {
+        url = uri("http://cache.internal:7878/gradle/")
+        isPush = System.getenv("CI") != null
+        credentials {
+            username = "gradle"
+            password = System.getenv("GIANT_CACHE_TOKEN")
+        }
+    }
+}
+```
+
+Run Gradle with `--build-cache`, or set `org.gradle.caching=true` in `gradle.properties`. Tasks that
+come from the cache show `FROM-CACHE`. `giant cache gc --dir` trims Gradle's entries with the rest.
+An S3 remote has no Gradle endpoint.
+
 ## Machines missing each other's hits
 
 The key includes environment set in config, so an absolute path in `env` (like `$HOME/...`) makes
