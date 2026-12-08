@@ -9,7 +9,7 @@ weight = 2
 | Rule | Attributes | What it does |
 |---|---|---|
 | `cargo_binary` | `crate` (task name), `bin` (crate), `profile` (`release`) | `cargo build -p crate --bin bin`. Inputs: the crate and every local crate it depends on, plus `Cargo.lock` and the workspace's cargo config. Uses cargo's dep file. |
-| `cargo_test` | `crate` (task name) | `cargo test -p crate`, with the same inputs |
+| `cargo_test` | `crate` (task name), `runner` (`cargo`) | `cargo test -p crate`, with the same inputs. With `runner = "nextest"`, `cargo nextest run -p crate --no-tests=pass`, which skips doctests and runs every test binary in parallel |
 | `cargo_clippy` | `crate` (task name) | `cargo clippy -p crate --all-targets -- -D warnings`, with the same inputs plus `clippy.toml` |
 | `go_binary` | `package` (`.`), `out` (`bin/<task name>`) | `go build -o out package`. Inputs: the files of every package it imports from your module or from modules `replace`d by a directory in the workspace, plus their `go.mod` and `go.sum`, and `go.work`. |
 

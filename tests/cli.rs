@@ -1317,3 +1317,24 @@ fn cargo_tests_and_lints_of_changed_crates_batch() {
     p.write("b/src/lib.rs", "#[test]\nfn still_works() {}\n");
     assert_eq!(commands(&["//...:test"]), ["cargo test -p b"]);
 }
+
+#[test]
+fn cargo_tests_can_run_with_nextest() {
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("a/src/lib.rs", ""),
+        ("b/src/lib.rs", ""),
+        ("bin/cargo-nextest", "#!/bin/sh\necho \"$@\" >> \"$GIANT_ROOT/calls\"\n"),
+    ]);
+    let bin = p.root().join("bin");
+    fs::set_permissions(bin.join("cargo-nextest"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| Run::from(p.cmd(args).env("PATH", &path).output().unwrap()).ok();
+    // With cargo-nextest installed, init picks it.
+    run(&["init"]);
+    assert!(p.read("a/giant.toml").contains("runner = \"nextest\""), "{}", p.read("a/giant.toml"));
+    run(&["//...:test"]);
+    assert_eq!(p.read("calls"), "nextest run -p a -p b --no-tests=pass\n");
+}

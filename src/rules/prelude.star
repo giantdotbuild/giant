@@ -94,7 +94,13 @@ def _cargo_batched(ctx, cmd, after = [], config = []):
     )
 
 def cargo_test(ctx):
-    """Run a crate's tests; cached while the crate and its local deps are unchanged. attrs: crate."""
+    """Run a crate's tests; cached while the crate and its local deps are unchanged.
+    attrs: crate, runner ("cargo", or "nextest" for cargo-nextest, which skips doctests)."""
+    runner = ctx.attrs.get("runner", "cargo")
+    if runner == "nextest":
+        return _cargo_batched(ctx, ["cargo", "nextest", "run"], ["--no-tests=pass"], [".config/nextest.toml"])
+    if runner != "cargo":
+        fail("`runner` is \"cargo\" or \"nextest\", not \"{}\"".format(runner))
     return _cargo_batched(ctx, ["cargo", "test"])
 
 def cargo_clippy(ctx):
@@ -147,6 +153,7 @@ def discover_cargo(ctx):
     manifests = ctx.glob(["**/Cargo.toml"])
     if manifests and not ctx.which("cargo"):
         fail("cargo isn't on PATH, so crates weren't discovered")
+    runner = {"runner": "nextest"} if ctx.which("cargo-nextest") else {}
     # Workspace roots first. A crate under one that isn't a member (a test
     # fixture, vendored code) is skipped: cargo refuses to read it.
     roots = [m for m in manifests if "[workspace]" in ctx.read(m)]
@@ -170,7 +177,7 @@ def discover_cargo(ctx):
                 if t["name"] != crate:
                     entry.update(crate = crate, bin = t["name"])
                 _add(found, pkg, t["name"], entry)
-            _add(found, pkg, "test", {"rule": "cargo_test", "crate": crate})
+            _add(found, pkg, "test", dict({"rule": "cargo_test", "crate": crate}, **runner))
             _add(found, pkg, "lint", {"rule": "cargo_clippy", "crate": crate})
     # A virtual workspace: `giant test` at the root runs every crate's.
     if found and "" not in found:
