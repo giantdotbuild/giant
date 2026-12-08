@@ -227,6 +227,9 @@ def discover_cargo(ctx):
         for p in meta["packages"]:
             path = relpath(p["manifest_path"])
             seen[path] = True
+            # cargo-fuzz targets need nightly and `cargo fuzz`, so plain builds fail.
+            if (p.get("metadata") or {}).get("cargo-fuzz"):
+                continue
             pkg, crate = _parent(path), p["name"]
             for t in p["targets"]:
                 if "bin" not in t["kind"]:

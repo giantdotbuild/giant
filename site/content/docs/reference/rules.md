@@ -34,7 +34,7 @@ Run by `giant init`, in this order.
 
 | Name | Looks for | Adds |
 |---|---|---|
-| `cargo` | `Cargo.toml` | per crate: a `cargo_binary` task per binary, `test` and `lint`; root `test` and `lint` running every crate's, unless the root is a crate |
+| `cargo` | `Cargo.toml` | per crate: a `cargo_binary` task per binary, `test` and `lint`; root `test` and `lint` running every crate's, unless the root is a crate. cargo-fuzz crates are skipped |
 | `go` | `go.mod` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
 | `node` | `package.json` | a task per script, with npm, pnpm, yarn or bun depending on the lock file. `test`, `lint`, `typecheck` and `check` use `node_script`, and so does `build` when the entry points name a build directory like `dist`, which becomes its output |
 | `docker` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | an `image` task running `docker build`, depending on the cargo and Go binaries it copies in |

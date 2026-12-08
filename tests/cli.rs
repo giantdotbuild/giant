@@ -1100,10 +1100,14 @@ fn cargo_rules_follow_workspace_config() {
         // Not a member: cargo refuses to read it, and discovery skips it.
         ("tests/fixtures/f/Cargo.toml", "[package]\nname = 'f'\nedition = '2024'\n"),
         ("tests/fixtures/f/src/lib.rs", ""),
+        // A cargo-fuzz crate needs nightly and `cargo fuzz`, so it gets no tasks.
+        ("fuzz/Cargo.toml", "[package]\nname = 'fuzz'\nedition = '2024'\n[package.metadata]\ncargo-fuzz = true\n[workspace]\nmembers = ['.']\n"),
+        ("fuzz/src/lib.rs", ""),
     ]);
     let init = p.run(&["init"]).ok();
     assert!(!init.stderr.contains("failed"), "{}", init.all());
     assert!(p.read("crates/x/giant.toml").contains("cargo_test"), "{}", init.all());
+    assert!(!p.root().join("fuzz/giant.toml").exists(), "{}", init.all());
 
     p.run(&["//crates/x:test"]).ok();
     assert!(p.run(&["//crates/x:test"]).ok().stderr.contains("up to date"));
