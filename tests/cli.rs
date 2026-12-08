@@ -1338,3 +1338,19 @@ fn cargo_tests_can_run_with_nextest() {
     run(&["//...:test"]);
     assert_eq!(p.read("calls"), "nextest run -p a -p b --no-tests=pass\n");
 }
+
+#[test]
+fn words_for_a_task_without_a_command_are_an_error() {
+    let p = Project::new(&[("giant.toml", "[task]\nlint = 'true'\n[task.ci]\ndeps = ['lint']\n")]);
+    let out = p.run(&["ci", "--events", "f"]);
+    assert_ne!(out.code, 0);
+    assert!(
+        out.stderr
+            .contains("`//:ci` has no command to pass `--events f` to; giant's own flags go before the task name"),
+        "{}",
+        out.stderr
+    );
+    assert!(p.run(&["ci", "x"]).stderr.contains("`//:ci` has no command to pass `x` to\n"));
+    p.run(&["--events", "f", "ci"]).ok();
+    assert!(p.read("f").contains("task_finished"));
+}

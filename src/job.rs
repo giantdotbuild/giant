@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::args;
@@ -111,7 +111,14 @@ impl Job {
                     last.push_str(&shell_words::join(&node.args));
                 }
                 Some(Step::Argv(last)) => last.extend(node.args.iter().cloned()),
-                None => {}
+                None => {
+                    let hint = if node.args.iter().any(|a| a.starts_with('-')) {
+                        "; giant's own flags go before the task name"
+                    } else {
+                        ""
+                    };
+                    bail!("`{}` has no command to pass `{}` to{hint}", node.label, shell_words::join(&node.args));
+                }
             }
         }
 
