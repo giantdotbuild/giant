@@ -1,8 +1,8 @@
 //! Starlark rules: tasks that compute their own command, inputs and outputs.
 //!
 //! A rule is a Starlark function taking a `ctx` and returning `task(...)`.
-//! Rules see the world only through `ctx` (`read`, `exists`, `glob`, `env`,
-//! `which`, `run`, `run_json`), and every call is recorded. The next time the task is
+//! Rules see the world only through `ctx` (`read`, `read_json`, `exists`, `glob`,
+//! `env`, `which`, `run`, `run_json`), and every call is recorded. The next time the task is
 //! needed, the recorded reads are checked and the rule is skipped entirely if
 //! none changed. `run`/`run_json` results are kept in the action cache, keyed
 //! by command and input hashes, so discovery commands (`cargo metadata`,
@@ -42,6 +42,7 @@ def giant_make_ctx(name, package, attrs):
         package = package,
         attrs = attrs,
         read = read,
+        read_json = read_json,
         exists = exists,
         glob = glob,
         env = env,
@@ -130,11 +131,12 @@ struct Recorder {
     reads: RefCell<Vec<Read>>,
 }
 
-/// A Starlark error as text. `fail()` messages are written for people, so
-/// they come without the traceback; everything else keeps its location.
+/// A Starlark error as text. `fail()` messages and errors from giant's
+/// primitives are written for people, so they come without the traceback;
+/// everything else keeps its location.
 fn star_err(e: starlark::Error) -> anyhow::Error {
     match e.kind() {
-        starlark::ErrorKind::Fail(msg) => anyhow!("{}", msg.to_string().trim()),
+        starlark::ErrorKind::Fail(msg) | starlark::ErrorKind::Native(msg) => anyhow!("{}", format!("{msg:#}").trim()),
         _ => anyhow!("{e}"),
     }
 }
@@ -248,13 +250,26 @@ fn parse_json(bytes: &[u8]) -> Result<serde_json::Value> {
     Ok(serde_json::Value::Array(values))
 }
 
+fn read_file(eval: &Evaluator, path: &str) -> anyhow::Result<String> {
+    let r = recorder(eval)?;
+    let rel = r.observe_file(path)?;
+    std::fs::read_to_string(r.root.join(&rel)).with_context(|| format!("read: {path}"))
+}
+
 #[starlark_module]
 fn primitives(builder: &mut GlobalsBuilder) {
     /// Contents of a file, relative to the package (`//` for the workspace root).
     fn read(path: &str, eval: &mut Evaluator) -> anyhow::Result<String> {
-        let r = recorder(eval)?;
-        let rel = r.observe_file(path)?;
-        std::fs::read_to_string(r.root.join(&rel)).with_context(|| format!("read: {path}"))
+        read_file(eval, path)
+    }
+
+    /// A JSON file, parsed, relative to the package. A leading byte order mark
+    /// is skipped, as Node does.
+    fn read_json<'v>(path: &str, eval: &mut Evaluator<'v, '_, '_>) -> anyhow::Result<Value<'v>> {
+        let text = read_file(eval, path)?;
+        let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("{path} isn't valid JSON"))?;
+        Ok(eval.heap().alloc(value))
     }
 
     /// Whether an absolute path is inside the workspace.

@@ -289,10 +289,6 @@ def _node_lock(ctx, dir):
         dir = _parent(dir)
     return None, "npm run"
 
-def _node_manifest(ctx, path):
-    # Node accepts a byte order mark at the start; json.decode doesn't.
-    return json.decode(ctx.read(path).removeprefix("﻿"))
-
 def _node_outputs(manifest):
     """Build output directories, from the paths the manifest's entry points name."""
     todo = [manifest.get(k) for k in ["main", "module", "types", "typings", "bin", "exports", "files"]]
@@ -317,13 +313,13 @@ def node_script(ctx):
     here = ctx.package
     packages = {}
     for path in _node_package_paths(ctx):
-        manifest = _node_manifest(ctx, "//" + path)
+        manifest = ctx.read_json("//" + path)
         dir = _parent(path)
         packages[manifest.get("name") or dir] = (dir, manifest)
     lock, runner = _node_lock(ctx, here)
     inputs = ["**"] + (["//" + lock] if lock else [])
     deps = []
-    queue = [_node_manifest(ctx, "package.json")]
+    queue = [ctx.read_json("package.json")]
     seen = {}
     for i in range(len(packages) + 1):
         if i == len(queue):
@@ -380,7 +376,7 @@ def _node_package_paths(ctx):
     members = {}
     for path in paths:
         prefix = path.removesuffix("package.json")
-        globs = _node_workspace_globs(ctx, prefix, _node_manifest(ctx, "//" + path))
+        globs = _node_workspace_globs(ctx, prefix, ctx.read_json("//" + path))
         if globs != None:
             include = ["//" + prefix + g.removesuffix("/") + "/package.json" for g in globs if not g.startswith("!")]
             exclude = ["//" + prefix + g[1:] for g in globs if g.startswith("!")] + ["//**/node_modules/**"]
@@ -400,7 +396,7 @@ def discover_node(ctx):
     found = {}
     for path in _node_package_paths(ctx):
         dir = _parent(path)
-        manifest = _node_manifest(ctx, path)
+        manifest = ctx.read_json(path)
         runner = _node_lock(ctx, dir)[1]
         for script in manifest.get("scripts") or {}:
             name = script.replace(":", "-")

@@ -1101,7 +1101,10 @@ fn cargo_rules_follow_workspace_config() {
         ("tests/fixtures/f/Cargo.toml", "[package]\nname = 'f'\nedition = '2024'\n"),
         ("tests/fixtures/f/src/lib.rs", ""),
         // A cargo-fuzz crate needs nightly and `cargo fuzz`, so it gets no tasks.
-        ("fuzz/Cargo.toml", "[package]\nname = 'fuzz'\nedition = '2024'\n[package.metadata]\ncargo-fuzz = true\n[workspace]\nmembers = ['.']\n"),
+        (
+            "fuzz/Cargo.toml",
+            "[package]\nname = 'fuzz'\nedition = '2024'\n[package.metadata]\ncargo-fuzz = true\n[workspace]\nmembers = ['.']\n",
+        ),
         ("fuzz/src/lib.rs", ""),
     ]);
     let init = p.run(&["init"]).ok();
@@ -1659,4 +1662,12 @@ fn node_discovery_keeps_to_workspace_members() {
         .filter(|d| p.root().join(d).join("giant.toml").exists())
         .collect();
     assert_eq!(found, ["apps/web", "tools/cli"]);
+}
+
+#[test]
+fn a_discoverer_error_names_the_file_without_a_traceback() {
+    let p = Project::new(&[("giant.toml", "[workspace]\n"), ("web/package.json", "{ bad json")]);
+    let out = p.run(&["init", "node"]);
+    assert!(out.stderr.contains("web/package.json isn't valid JSON: key must be a string"), "{}", out.all());
+    assert!(!out.stderr.contains("Traceback"), "{}", out.all());
 }
