@@ -64,6 +64,8 @@ pub struct Terminal {
     tails: HashMap<String, VecDeque<String>>,
     /// The task whose output stands for a batched task's.
     leads: HashMap<String, String>,
+    /// How many tasks the batch each lead runs holds.
+    batch_sizes: HashMap<String, usize>,
     failures: Vec<String>,
     tasks: usize,
     live: Option<Live>,
@@ -114,6 +116,7 @@ impl Terminal {
             reasons: HashMap::new(),
             tails: HashMap::new(),
             leads: HashMap::new(),
+            batch_sizes: HashMap::new(),
             failures: Vec::new(),
             tasks: 0,
         }
@@ -209,17 +212,17 @@ impl Terminal {
         let mut err = std::io::stderr().lock();
         match e {
             Event::BuildStarted { tasks, .. } => self.tasks = *tasks,
-            Event::Batched { task, lead } => {
-                if task != lead {
+            Event::Batched { lead, tasks } => {
+                for task in tasks.iter().filter(|t| *t != lead) {
                     self.leads.insert(task.clone(), lead.clone());
                     if let Some(r) = self.live.as_mut().and_then(|l| l.running.get_mut(task)) {
-                        r.1 = format!("in a batch with {}", Self::name(lead));
+                        r.1 = format!("batched with {}", Self::name(lead));
                     }
                 }
+                self.leads.remove(lead);
+                self.batch_sizes.insert(lead.clone(), tasks.len());
             }
             Event::Command { task, command } => {
-                // Its own command again: a batch that failed reruns its tasks alone.
-                self.leads.remove(task);
                 if self.verbosity >= Verbosity::Verbose || (!self.prefix && self.verbosity == Verbosity::Normal) {
                     let mut lines = command.trim().lines();
                     let first = lines.next().unwrap_or_default();
@@ -287,7 +290,13 @@ impl Terminal {
                     self.reasons.remove(task).map(|r| format!(" {}", s.dim(&format!("({r})")))).unwrap_or_default();
                 let line = match status {
                     Status::Ok if self.prefix || !reason.is_empty() => {
-                        format!("{} {name} {}{reason}", s.green("✓"), s.dim(&fmt_duration(*duration_ms)))
+                        // A batch's time goes on its lead.
+                        let time = match (self.leads.get(task), self.batch_sizes.get(task)) {
+                            (Some(lead), _) => format!("batched with {}", Self::name(lead)),
+                            (None, Some(&n)) if n > 1 => format!("{}, a batch of {n}", fmt_duration(*duration_ms)),
+                            _ => fmt_duration(*duration_ms),
+                        };
+                        format!("{} {name} {}{reason}", s.green("✓"), s.dim(&time))
                     }
                     Status::Ok => return,
                     Status::Cached => format!("{} {name} {}", s.cyan("≡"), s.dim("cached")),

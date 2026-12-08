@@ -478,14 +478,22 @@ fn run_batch(ctx: &Ctx, members: Vec<Member>) -> Vec<(usize, Finished)> {
     let spec = members[0].batch();
     let each = members.iter().flat_map(|m| &m.batch().each);
     let argv = spec.run.iter().chain(each).chain(&spec.after).cloned().collect();
-    for m in &members {
-        ctx.bus.emit(Event::Batched { task: m.job.label.to_string(), lead: lead.label.to_string() });
-    }
+    let batched = |tasks: &[Member]| Event::Batched {
+        lead: tasks[0].job.label.to_string(),
+        tasks: tasks.iter().map(|m| m.job.label.to_string()).collect(),
+    };
+    ctx.bus.emit(batched(&members));
     let log = Mutex::new(Vec::new());
     let start = Instant::now();
     let failure = run_step(ctx, lead, &Step::Argv(argv), Io::Pipe, Some(&log), None).err();
     if failure.as_ref().is_some_and(|e| e.is::<StepFailed>()) && !interrupted() {
-        return members.into_iter().map(alone).collect();
+        return members
+            .into_iter()
+            .map(|m| {
+                ctx.bus.emit(batched(std::slice::from_ref(&m)));
+                alone(m)
+            })
+            .collect();
     }
     let (log, duration_ms) = (log.into_inner().unwrap(), start.elapsed().as_millis() as u64);
     members

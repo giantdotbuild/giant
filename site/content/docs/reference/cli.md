@@ -163,6 +163,7 @@ child processes. A second one kills them and exits.
 
 Events: `build_started`, `task_started`, `cache_hit`, `cache_miss`, `batched`, `command`, `output`,
 `task_finished` (with `status`: `ok`, `cached`, `fresh`, `exists`, `failed` or `skipped`) and
-`build_finished`. Every event has `ts`, milliseconds since the Unix epoch. A `batched` event names
-the `lead` task of a [batch](@/docs/concepts/caching.md#batches): the `command` and `output`
-events of the batch carry the lead task's name.
+`build_finished`. Every event has `ts`, milliseconds since the Unix epoch. A `batched` event lists
+the `tasks` of a [batch](@/docs/concepts/caching.md#batches) and its `lead`, whose name the
+batch's `command` and `output` events carry. When a batch fails, each task reruns alone and gets
+a `batched` event of its own.

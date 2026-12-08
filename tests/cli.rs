@@ -1256,6 +1256,9 @@ fn misses_that_share_a_batch_run_as_one_command() {
     let out = p.run(&["//...:test"]).ok();
     assert_eq!(calls(), "a b c end\n");
     assert_eq!(out.stdout.matches("ok").count(), 1, "one command for all three");
+    // The batch's time shows once, on its lead.
+    assert!(out.stderr.contains("a batch of 3"), "{}", out.stderr);
+    assert_eq!(out.stderr.matches("batched with a:test").count(), 2, "{}", out.stderr);
     assert_eq!(p.run(&["log", "//c:test"]).ok().stdout, "ok\n");
     // Each task is cached under its own key.
     let out = p.run(&["//...:test"]).ok();
@@ -1278,6 +1281,8 @@ fn misses_that_share_a_batch_run_as_one_command() {
     let out = p.run(&["//...:test"]);
     assert_eq!(out.code, 1, "{}", out.all());
     assert_eq!(calls(), "a b c end\nsolo a\nsolo b\nsolo c\n");
+    // Run alone, each shows its own time.
+    assert!(!out.stderr.contains("batched with") && !out.stderr.contains("a batch of"), "{}", out.stderr);
     p.write("bad", "");
     p.run(&["//...:test"]).ok();
     assert_eq!(calls(), "solo b\n");

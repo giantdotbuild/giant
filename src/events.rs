@@ -63,11 +63,11 @@ pub enum Event {
         line: String,
         stderr: bool,
     },
-    /// A task runs as part of a batch: one command for several tasks, whose
-    /// `command` and `output` events carry the lead task.
+    /// Tasks run as one batch: one command, whose `command` and `output` events
+    /// carry the lead task. A failed batch reruns each task alone, as a batch of one.
     Batched {
-        task: String,
         lead: String,
+        tasks: Vec<String>,
     },
     TaskFinished {
         task: String,
