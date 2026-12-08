@@ -23,7 +23,7 @@ def _under(dir):
     return dir + "/**" if dir else "**"
 
 def _cargo_closure(meta, crate):
-    """Manifest directories of `crate` and every local crate it depends on."""
+    """`crate` and every local crate it depends on, as packages from `meta`."""
     by_id = {p["id"]: p for p in meta["packages"]}
     start = [p["id"] for p in meta["packages"] if p["name"] == crate and p["source"] == None]
     if not start:
@@ -41,10 +41,17 @@ def _cargo_closure(meta, crate):
             seen[id] = True
             next.extend([d["pkg"] for d in nodes[id]["deps"]])
         todo = next
-    return [_parent(by_id[id]["manifest_path"]) for id in sorted(seen.keys())]
+    return [by_id[id] for id in sorted(seen.keys())]
 
 def _cargo_inputs(meta, crate):
-    inputs = [_under(relpath(d)) for d in _cargo_closure(meta, crate)]
+    inputs = []
+    for p in _cargo_closure(meta, crate):
+        dir = relpath(_parent(p["manifest_path"]))
+        inputs.append(_under(dir))
+        # Files a crate reads from outside its directory, like an `include_str!` of a shared
+        # file: `[package.metadata.giant] data`, relative to the crate or `//` for the root.
+        data = ((p.get("metadata") or {}).get("giant") or {}).get("data", [])
+        inputs.extend([d if d.startswith("//") else (dir + "/" if dir else "") + d for d in data])
     root = meta["workspace_root"]
     inputs.extend([relpath(root + "/" + f) for f in ["Cargo.lock"] + _CARGO_CONFIG])
     # Build output nested in a crate (a guest crate built by build.rs) isn't source.

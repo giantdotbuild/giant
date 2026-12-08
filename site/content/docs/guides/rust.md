@@ -36,6 +36,15 @@ binary doesn't compile is still a hit. `cargo_clippy` adds `clippy.toml`. Nested
 directories (say, a guest crate that `build.rs` builds) are left out. `cargo_binary` needs the
 target directory inside the workspace, so it can cache what's built there.
 
+A crate that reads files outside its directory, like an `include_str!` of a shared file or a test
+that opens a fixture elsewhere, lists them in its `Cargo.toml`. Paths are relative to the crate, or
+to the workspace root with `//`, and the crates that depend on it get them too:
+
+```toml,name=Cargo.toml
+[package.metadata.giant]
+data = ["//sdks/python"]
+```
+
 `cargo_binary` builds with `--release` by default; `profile = "dev"` changes that.
 
 ## Running

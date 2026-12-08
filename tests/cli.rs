@@ -1432,6 +1432,38 @@ fn cargo_tests_and_lints_of_changed_crates_batch() {
 }
 
 #[test]
+fn cargo_crates_declare_data_they_read_outside_their_directory() {
+    let tasks = |name: &str| format!("[task.test]\nrule = 'cargo_test'\ncrate = '{name}'\n");
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
+        ("giant.toml", ""),
+        // a embeds a file from outside its directory, so it declares it, and b, built on a, gets it too.
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [package.metadata.giant]\ndata = [\"../shared/greeting.txt\"]\n",
+        ),
+        ("a/src/lib.rs", "pub const GREETING: &str = include_str!(\"../../shared/greeting.txt\");\n"),
+        ("a/giant.toml", &tasks("a")),
+        (
+            "b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\na = { path = \"../a\" }\n",
+        ),
+        ("b/src/lib.rs", "#[test]\nfn greets() {\n    assert!(a::GREETING.starts_with(\"hi\"));\n}\n"),
+        ("b/giant.toml", &tasks("b")),
+        ("shared/greeting.txt", "hi\n"),
+        ("shared/other.txt", ""),
+    ]);
+    p.run(&["//...:test"]).ok();
+    p.write("shared/other.txt", "unrelated");
+    assert!(p.run(&["//...:test"]).ok().all().contains("up to date"));
+    p.write("shared/greeting.txt", "bye\n");
+    let out = p.run(&["//...:test"]);
+    assert_ne!(out.code, 0, "b sees the new greeting: {}", out.all());
+    assert!(out.all().contains("✗ b:test"), "{}", out.all());
+}
+
+#[test]
 fn cargo_tests_can_run_with_nextest() {
     // The fake prints a failure the way nextest does for each crate listed in `bad`, and a build
     // error the way cargo does for one listed in `broken`.
