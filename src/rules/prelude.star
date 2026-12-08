@@ -429,6 +429,30 @@ def _copy_sources(dockerfile):
         sources.extend([w for w in words[1:-1] if not w.startswith("--")])
     return sources
 
+def discover_cmake(ctx):
+    """Per topmost CMake project: `build`, configuring and building in build/,
+    and `test` with ctest when it enables tests. Projects inside another one are
+    part of it, or examples and fixtures, so they get no tasks."""
+    found = {}
+    dirs = {_parent(path): ctx.read(path).lower() for path in ctx.glob(["**/CMakeLists.txt"])}
+    for dir, text in dirs.items():
+        above = [d for d in dirs if d != dir and (d == "" or dir.startswith(d + "/"))]
+        if above or "project(" not in text:
+            continue
+        _add(found, dir, "build", {
+            "description": "Configure and build in build/",
+            "run": "cmake -S . -B build && cmake --build build",
+        })
+        inside = [t for d, t in dirs.items() if d == dir or d.startswith(dir + "/") or not dir]
+        if [t for t in inside if "enable_testing(" in t or "include(ctest)" in t]:
+            _add(found, dir, "test", {
+                "description": "Run the tests with ctest",
+                # ctest reads the jobserver, so -j only sets its upper limit.
+                "run": "ctest --test-dir build --output-on-failure -j \"$GIANT_JOBS\"",
+                "deps": ["build"],
+            })
+    return found
+
 def discover_docker(ctx):
     """A `docker build` task per Dockerfile. A COPY of a file named like a
     binary that the cargo or go discoverer finds makes the image depend on it."""

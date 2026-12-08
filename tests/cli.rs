@@ -451,7 +451,7 @@ fn init_runs_custom_discoverers() {
     assert!(!p.root().join("charts/a/giant.toml").exists());
     let out = p.run(&["init", "nope"]);
     assert_eq!(out.code, 2);
-    assert!(out.stderr.contains("there are: cargo, go, node, docker, nix, helm, broken"), "{}", out.all());
+    assert!(out.stderr.contains("there are: cargo, go, node, cmake, docker, nix, helm, broken"), "{}", out.all());
 }
 
 #[test]
@@ -750,6 +750,9 @@ fn cpus_limit_parallelism() {
 fn tasks_get_a_jobserver() {
     let p = Project::new(&[("giant.toml", "[task]\nt = 'echo \"$MAKEFLAGS\"'\n")]);
     assert!(p.run(&["t"]).ok().stdout.contains("--jobserver-auth="));
+    // GIANT_JOBS is the run's -j, for tools that take one of their own.
+    let p = Project::new(&[("giant.toml", "[task]\nt = 'echo $GIANT_JOBS'\n")]);
+    assert_eq!(p.run(&["-j", "3", "t"]).ok().stdout.trim(), "3");
     let p = Project::new(&[("giant.toml", "[task.bad]\nrun = 'true'\ncpus = 0\n")]);
     assert!(p.run(&["bad"]).stderr.contains("positive number"));
 }
@@ -1688,4 +1691,39 @@ fn the_jobserver_is_a_named_pipe_unless_make_is_older_than_4_4() {
     assert!(old.contains("--jobserver-auth=") && !old.contains("fifo:"), "{old}");
     let new = flags("4.4.1");
     assert!(new.contains("--jobserver-auth=fifo:") && new.contains("took"), "{new}");
+}
+
+#[test]
+fn init_discovers_cmake_projects() {
+    let p = Project::new(&[
+        ("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(app CXX)\nadd_subdirectory(lib)\n"),
+        // Part of the project above, so no tasks of its own.
+        ("lib/CMakeLists.txt", "project(lib CXX)\nenable_testing()\nadd_test(NAME t COMMAND t)\n"),
+        // An example inside the project: no tasks either.
+        ("examples/demo/CMakeLists.txt", "project(demo C)\n"),
+        // Not a project: no project() call.
+        ("cmake/helpers/CMakeLists.txt", "set(X 1)\n"),
+    ]);
+    p.run(&["init", "cmake"]).ok();
+    let root = p.read("giant.toml");
+    assert!(root.contains("cmake -S . -B build && cmake --build build"), "{root}");
+    assert!(
+        root.contains("ctest --test-dir build --output-on-failure -j")
+            && root.contains("$GIANT_JOBS")
+            && root.contains("deps = [\"build\"]"),
+        "{root}"
+    );
+    for dir in ["lib", "examples/demo", "cmake/helpers"] {
+        assert!(!p.root().join(dir).join("giant.toml").exists(), "{dir}");
+    }
+
+    // Separate projects with nothing above them get tasks each; one without tests gets no `test`.
+    let p = Project::new(&[
+        ("svc/a/CMakeLists.txt", "project(a C)\ninclude(CTest)\n"),
+        ("svc/b/CMakeLists.txt", "project(b C)\n"),
+    ]);
+    p.run(&["init", "cmake"]).ok();
+    assert!(p.read("svc/a/giant.toml").contains("ctest"));
+    let b = p.read("svc/b/giant.toml");
+    assert!(b.contains("[task.build]") && !b.contains("ctest"), "{b}");
 }

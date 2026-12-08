@@ -89,6 +89,8 @@ A task with `outputs` needs `inputs`, since only cached tasks have outputs to re
 - `GIANT_PACKAGE_DIR`: absolute package directory
 - `GIANT_TASK`: the task's label, like `//svc/api:build`
 - `GIANT_KEY`: the cache key, for cached tasks. It changes whenever an input does
+- `GIANT_JOBS`: the run's `-j`, for a tool's own `-j`. Tools that read the jobserver stay
+  within it; for one that doesn't, set `cpus = "all"` as well
 
 Tasks also get a make jobserver in `MAKEFLAGS` and `CARGO_MAKEFLAGS`.
 

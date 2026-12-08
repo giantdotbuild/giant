@@ -100,7 +100,14 @@ pub fn run(plan: &Plan, jobs: Vec<Job>, ctx: Ctx, opts: &Options) -> i32 {
     bus.emit(Event::BuildStarted { version: crate::events::SCHEMA_VERSION, tasks: n, jobs: opts.jobs });
 
     let mut state: Vec<State> = (0..n).map(|_| State::Pending).collect();
-    let mut jobs: Vec<Option<Job>> = jobs.into_iter().map(Some).collect();
+    let mut jobs: Vec<Option<Job>> = jobs
+        .into_iter()
+        .map(|mut j| {
+            // A -j for tools that want one: those that read the jobserver stay within it.
+            j.tool_env.insert("GIANT_JOBS".into(), opts.jobs.max(1).to_string());
+            Some(j)
+        })
+        .collect();
     let (tx, rx) = mpsc::channel::<Msg>();
     // Every running task holds tokens from the jobserver its tools share, so
     // nested `make`/`cargo` parallelism stays within `-j` too.

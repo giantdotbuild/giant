@@ -14,6 +14,7 @@ tasks they find, creating a `giant.toml` in each package that needs one.
 | `cargo` | per crate: a `cargo_binary` task per binary, `test` (with nextest, if `cargo-nextest` is installed) and `lint`; and root `test` and `lint` that run every crate's, when the root isn't a crate itself. cargo-fuzz crates are skipped |
 | `go` | a `go_binary` task per main package, and `test` per module |
 | `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file; builds, tests, lints and type checks are cached. In a workspace, only its members get tasks, so templates and fixtures are left out |
+| `cmake` | per topmost CMake project: `build`, configuring and building in `build/`, and `test` with ctest when the project enables tests. Projects inside another one are left out, as parts, examples or fixtures |
 | `docker` | an `image` task per Dockerfile, depending on the binaries it copies in |
 | `nix` | a `nix-<package>` task per flake package for this system, if `nix` is installed |
 
