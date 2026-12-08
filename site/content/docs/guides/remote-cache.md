@@ -90,7 +90,8 @@ packages CI already compiled instead of compiling them.
 For Rust, install `sccache`. While giant runs, it keeps an sccache server of its own, and tasks
 get `RUSTC_WRAPPER=sccache` pointed at it. The server checks the local disk first, then the
 remote, and stops when giant does, so no daemon is left behind. Paths are taken relative to the
-workspace root, so checkouts in different places share hits.
+workspace root, so checkouts in different places share hits. The local copies go in `sccache/` in
+giant's cache directory, where `giant cache gc` trims them with the rest.
 
 Incremental builds stay on: sccache caches your dependencies and leaves the crates cargo builds
 incrementally alone. In CI, set `CARGO_INCREMENTAL=0` to cache your own crates too. Binaries,

@@ -38,8 +38,10 @@ pub fn start(ws: &Workspace) -> Option<Server> {
 
     let (level, backend) = backend(remote, upload);
     let mut vars: BTreeMap<&str, String> = backend.into_iter().collect();
-    // Local disk first, so laptops hit without the network.
+    // Local disk first, so laptops hit without the network. sccache needs its
+    // directory named for that; `giant cache gc` trims it with the rest.
     vars.insert("SCCACHE_MULTILEVEL_CHAIN", format!("disk,{level}"));
+    vars.insert("SCCACHE_DIR", store.dir().join("sccache").to_string_lossy().into_owned());
     // Cache settings already in the environment win.
     vars.retain(|k, _| std::env::var_os(k).is_none());
     vars.extend([

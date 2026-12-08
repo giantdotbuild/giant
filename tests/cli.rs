@@ -1090,8 +1090,8 @@ fn sccache_server_lives_as_long_as_the_run() {
         true,
         "echo \"[$RUSTC_WRAPPER][$SCCACHE_SERVER_PORT]\"; sccache --show-stats >/dev/null && echo server-up",
     );
-    let out =
-        Run::from(with_path(&p, &["show"], &dir).env("SCCACHE_DIR", p.root().join(".sccache")).output().unwrap()).ok();
+    // Without SCCACHE_DIR, sccache's disk level goes in giant's cache directory.
+    let out = Run::from(with_path(&p, &["show"], &dir).env_remove("SCCACHE_DIR").output().unwrap()).ok();
     assert!(out.stdout.contains("[sccache][") && out.stdout.contains("server-up"), "{}", out.all());
     let port = out.stdout.split("][").nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
     assert!(std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_err(), "server outlived the run");
