@@ -38,6 +38,7 @@ Run by `giant init`, in this order.
 | `go` | `go.mod` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
 | `node` | `package.json` | a task per script, with npm, pnpm, yarn or bun depending on the lock file. `test`, `lint`, `typecheck` and `check` use `node_script`, and so does `build` when the entry points name a build directory like `dist`, which becomes its output |
 | `cmake` | `CMakeLists.txt` | per topmost project: `build` (`cmake -S . -B build && cmake --build build`) and `test` (`ctest -j "$GIANT_JOBS"`) when it enables tests |
+| `meson` | `meson.build` | per topmost project: `build` (`meson setup build && meson compile -C build`) and `test` (`meson test`, with every slot) when it declares tests |
 | `docker` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | an `image` task running `docker build`, depending on the cargo and Go binaries it copies in |
 | `nix` | `flake.nix` | a `nix-<package>` task per package for this system, running `nix build .#<package>`, if `nix` is installed |
 

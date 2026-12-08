@@ -429,27 +429,53 @@ def _copy_sources(dockerfile):
         sources.extend([w for w in words[1:-1] if not w.startswith("--")])
     return sources
 
-def discover_cmake(ctx):
-    """Per topmost CMake project: `build`, configuring and building in build/,
-    and `test` with ctest when it enables tests. Projects inside another one are
-    part of it, or examples and fixtures, so they get no tasks."""
-    found = {}
-    dirs = {_parent(path): ctx.read(path).lower() for path in ctx.glob(["**/CMakeLists.txt"])}
+def _topmost_projects(ctx, file):
+    """For build files like CMakeLists.txt: each topmost one that calls project(),
+    by directory, with the lowercased text of every build file inside it.
+    Projects inside another one are part of it, or examples, fixtures and
+    subprojects, so they're left out."""
+    dirs = {_parent(path): ctx.read(path).lower() for path in ctx.glob(["**/" + file])}
+    projects = {}
     for dir, text in dirs.items():
         above = [d for d in dirs if d != dir and (d == "" or dir.startswith(d + "/"))]
-        if above or "project(" not in text:
-            continue
+        if not above and "project(" in text:
+            projects[dir] = [t for d, t in dirs.items() if not dir or d == dir or d.startswith(dir + "/")]
+    return projects
+
+def discover_cmake(ctx):
+    """Per topmost CMake project: `build`, configuring and building in build/,
+    and `test` with ctest when it enables tests."""
+    found = {}
+    for dir, texts in _topmost_projects(ctx, "CMakeLists.txt").items():
         _add(found, dir, "build", {
             "description": "Configure and build in build/",
             "run": "cmake -S . -B build && cmake --build build",
         })
-        inside = [t for d, t in dirs.items() if d == dir or d.startswith(dir + "/") or not dir]
-        if [t for t in inside if "enable_testing(" in t or "include(ctest)" in t]:
+        if [t for t in texts if "enable_testing(" in t or "include(ctest)" in t]:
             _add(found, dir, "test", {
                 "description": "Run the tests with ctest",
                 # ctest reads the jobserver, so -j only sets its upper limit.
                 "run": "ctest --test-dir build --output-on-failure -j \"$GIANT_JOBS\"",
                 "deps": ["build"],
+            })
+    return found
+
+def discover_meson(ctx):
+    """Per topmost Meson project: `build`, set up and compiled in build/, and
+    `test` with `meson test` when it declares tests."""
+    found = {}
+    for dir, texts in _topmost_projects(ctx, "meson.build").items():
+        _add(found, dir, "build", {
+            "description": "Set up and compile in build/",
+            "run": "meson setup build && meson compile -C build",
+        })
+        if [l for t in texts for l in t.splitlines() if l.strip().startswith("test(")]:
+            _add(found, dir, "test", {
+                "description": "Run the tests with meson test",
+                "run": "meson test -C build --no-rebuild --print-errorlogs --num-processes \"$GIANT_JOBS\"",
+                "deps": ["build"],
+                # meson test ignores the jobserver: it runs alone, with every slot.
+                "cpus": "all",
             })
     return found
 

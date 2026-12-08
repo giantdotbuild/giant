@@ -15,6 +15,7 @@ tasks they find, creating a `giant.toml` in each package that needs one.
 | `go` | a `go_binary` task per main package, and `test` per module |
 | `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file; builds, tests, lints and type checks are cached. In a workspace, only its members get tasks, so templates and fixtures are left out |
 | `cmake` | per topmost CMake project: `build`, configuring and building in `build/`, and `test` with ctest when the project enables tests. Projects inside another one are left out, as parts, examples or fixtures |
+| `meson` | per topmost Meson project: `build`, set up and compiled in `build/`, and `test` with `meson test` when it declares tests. Subprojects and projects inside another one are left out |
 | `docker` | an `image` task per Dockerfile, depending on the binaries it copies in |
 | `nix` | a `nix-<package>` task per flake package for this system, if `nix` is installed |
 

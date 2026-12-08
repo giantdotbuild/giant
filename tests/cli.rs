@@ -451,7 +451,11 @@ fn init_runs_custom_discoverers() {
     assert!(!p.root().join("charts/a/giant.toml").exists());
     let out = p.run(&["init", "nope"]);
     assert_eq!(out.code, 2);
-    assert!(out.stderr.contains("there are: cargo, go, node, cmake, docker, nix, helm, broken"), "{}", out.all());
+    assert!(
+        out.stderr.contains("there are: cargo, go, node, cmake, meson, docker, nix, helm, broken"),
+        "{}",
+        out.all()
+    );
 }
 
 #[test]
@@ -1726,4 +1730,29 @@ fn init_discovers_cmake_projects() {
     assert!(p.read("svc/a/giant.toml").contains("ctest"));
     let b = p.read("svc/b/giant.toml");
     assert!(b.contains("[task.build]") && !b.contains("ctest"), "{b}");
+}
+
+#[test]
+fn init_discovers_meson_projects() {
+    let p = Project::new(&[
+        ("meson.build", "project('app', 'c')\nsubdir('lib')\n"),
+        ("lib/meson.build", "test('unit', executable('u', 'u.c'))\n"),
+        // A subproject (a wrap) is part of the project above, so no tasks of its own.
+        ("subprojects/zlib/meson.build", "project('zlib', 'c')\ntest('z', find_program('true'))\n"),
+        ("tools/gen/meson.build", "project('gen', 'c')\n"),
+    ]);
+    p.run(&["init", "meson"]).ok();
+    let root = p.read("giant.toml");
+    assert!(root.contains("meson setup build && meson compile -C build"), "{root}");
+    assert!(root.contains("meson test -C build --no-rebuild") && root.contains("$GIANT_JOBS"), "{root}");
+    assert!(root.contains("cpus = \"all\"") && root.contains("deps = [\"build\"]"), "{root}");
+    for dir in ["lib", "subprojects/zlib", "tools/gen"] {
+        assert!(!p.root().join(dir).join("giant.toml").exists(), "{dir}");
+    }
+
+    // Without test() calls there's no `test` task.
+    let p = Project::new(&[("svc/meson.build", "project('svc', 'c')\n")]);
+    p.run(&["init", "meson"]).ok();
+    let svc = p.read("svc/giant.toml");
+    assert!(svc.contains("[task.build]") && !svc.contains("meson test"), "{svc}");
 }
