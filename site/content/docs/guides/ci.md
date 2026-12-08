@@ -1,7 +1,7 @@
 +++
 title = "CI"
 description = "Check that every crate and binary has a task, run what a change affects, and share the cache with everyone."
-weight = 7
+weight = 8
 +++
 
 ## A pipeline

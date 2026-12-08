@@ -14,6 +14,7 @@ tasks they find, creating a `giant.toml` in each package that needs one.
 | `cargo` | per crate: a `cargo_binary` task per binary, `test` (with nextest, if `cargo-nextest` is installed) and `lint`. cargo-fuzz crates are skipped |
 | `go` | a `go_binary` task per main package, and `test` per module |
 | `node` | a task per `package.json` script, run with npm, pnpm, yarn or bun depending on the lock file; builds, tests, lints and type checks are cached. In a workspace, only its members get tasks, so templates and fixtures are left out |
+| `python` | per `pyproject.toml` project: `test` with pytest, `lint` with ruff and `typecheck` with pyright or mypy, when the project uses them, cached with `python_tool`. uv workspace members get only their own `test` |
 | `cmake` | per topmost CMake project: `build`, configuring and building in `build/`, and `test` with ctest when the project enables tests. Projects inside another one are left out, as parts, examples or fixtures |
 | `meson` | per topmost Meson project: `build`, set up and compiled in `build/`, and `test` with `meson test` when it declares tests. Subprojects and projects inside another one are left out |
 | `docker` | an `image` task per Dockerfile, depending on the binaries it copies in |

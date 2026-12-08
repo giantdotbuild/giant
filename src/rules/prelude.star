@@ -273,17 +273,18 @@ _NODE_CACHED = ["build", "test", "lint", "typecheck", "type-check", "check"]
 # Directories a package's entry points name that a build writes.
 _NODE_OUTPUTS = ["dist", "lib", "build", "out", "es", "esm", "cjs", "types"]
 
-def _node_lock(ctx, dir):
-    """The lock file nearest to workspace-relative `dir`, looking up to the root, and its runner."""
+def _nearest_lock(ctx, dir, locks, default):
+    """The lock file nearest to workspace-relative `dir`, looking up to the root, and its
+    runner: the first of `locks`, (file, runner) pairs, found. (None, default) without one."""
     for _ in range(len(dir.split("/")) + 1):
-        for lock, tool in _NODE_LOCKS:
+        for lock, tool in locks:
             path = dir + "/" + lock if dir else lock
             if ctx.exists("//" + path):
                 return path, tool
         if not dir:
             break
         dir = _parent(dir)
-    return None, "npm run"
+    return None, default
 
 def _node_outputs(manifest):
     """Build output directories, from the paths the manifest's entry points name."""
@@ -312,7 +313,7 @@ def node_script(ctx):
         manifest = ctx.read_json("//" + path)
         dir = _parent(path)
         packages[manifest.get("name") or dir] = (dir, manifest)
-    lock, runner = _node_lock(ctx, here)
+    lock, runner = _nearest_lock(ctx, here, _NODE_LOCKS, "npm run")
     inputs = ["**"] + (["//" + lock] if lock else [])
     deps = []
     queue = [ctx.read_json("package.json")]
@@ -393,7 +394,7 @@ def discover_node(ctx):
     for path in _node_package_paths(ctx):
         dir = _parent(path)
         manifest = ctx.read_json(path)
-        runner = _node_lock(ctx, dir)[1]
+        runner = _nearest_lock(ctx, dir, _NODE_LOCKS, "npm run")[1]
         for script in manifest.get("scripts") or {}:
             name = script.replace(":", "-")
             if " " in name or "/" in name or "#" in name:
@@ -411,6 +412,108 @@ def discover_node(ctx):
                 _add(found, dir, name, entry)
             else:
                 _add(found, dir, name, runner + " " + script)
+    return found
+
+_PY_LOCKS = [("uv.lock", "uv run"), ("poetry.lock", "poetry run"), ("pdm.lock", "pdm run")]
+
+# What Python and its tools write next to the code, for repos that don't ignore it.
+_PY_SCRATCH = ["!//**/" + d + "/**" for d in ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv"]]
+
+# Config files whose presence says a project uses a tool.
+_PY_CONFIGS = ["pytest.ini", "conftest.py", "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "pyrightconfig.json"]
+
+def _py_name(spec):
+    """The normalized project name in a dependency spec like `Core[cli]>=1`."""
+    for c in "[<>=!~;( @".elems():
+        spec = spec.split(c)[0]
+    return spec.strip().lower().replace("_", "-").replace(".", "-")
+
+def _py_deps(toml):
+    """Normalized names of everything a pyproject.toml depends on, dev groups included."""
+    project = toml.get("project", {})
+    specs = list(project.get("dependencies", []))
+    for group in list(project.get("optional-dependencies", {}).values()) + list(toml.get("dependency-groups", {}).values()):
+        specs += [s for s in group if type(s) == "string"]
+    poetry = toml.get("tool", {}).get("poetry", {})
+    specs += poetry.get("dependencies", {}).keys()
+    for group in poetry.get("group", {}).values():
+        specs += group.get("dependencies", {}).keys()
+    return [_py_name(s) for s in specs]
+
+def _py_projects(ctx):
+    """Python projects as (dir, parsed pyproject.toml, workspace member): each topmost
+    one, and the members of uv workspaces. Others inside a project are fixtures or
+    examples, so they're left out."""
+    found = {}
+    for path in [_ws(ctx, p) for p in ctx.glob(["//**/pyproject.toml"])]:
+        toml = ctx.read_toml("//" + path)
+        tool = toml.get("tool", {})
+        if "project" in toml or "poetry" in tool or "workspace" in tool.get("uv", {}):
+            found[_parent(path)] = toml
+    top = [d for d in found if not [p for p in found if p != d and (p == "" or d.startswith(p + "/"))]]
+    projects = [(d, found[d], False) for d in top]
+    for dir in top:
+        ws = found[dir].get("tool", {}).get("uv", {}).get("workspace", {})
+        prefix = dir + "/" if dir else ""
+        members = [_parent(_ws(ctx, m)) for m in ctx.glob(
+            ["//" + prefix + m + "/pyproject.toml" for m in ws.get("members", [])],
+            exclude = ["//" + prefix + e + "/pyproject.toml" for e in ws.get("exclude", [])],
+        )]
+        projects += [(m, found[m], True) for m in members if m in found and m not in top]
+    return projects
+
+def python_tool(ctx):
+    """Run a Python tool (attrs: tool) with the project's package manager, cached on the
+    project's files, its lock file and the workspace projects it depends on."""
+    projects = {d: t for d, t, _ in _py_projects(ctx)}
+    by_name = {}
+    for d, t in projects.items():
+        by_name[_py_name(t.get("project", {}).get("name") or t.get("tool", {}).get("poetry", {}).get("name") or "")] = d
+    lock, runner = _nearest_lock(ctx, ctx.package, _PY_LOCKS, "")
+    inputs = ["**"]
+    # A tool neither the project nor its workspace root depends on, like ruff from
+    # pre-commit, runs from the PATH.
+    deps = _py_deps(projects.get(ctx.package, {}))
+    if lock:
+        root = _parent(lock)
+        # The lock, and the workspace root's settings the tools read.
+        inputs += ["//" + lock, "//" + (root + "/" if root else "") + "pyproject.toml"]
+        deps += _py_deps(projects.get(root, {}))
+    queue = [ctx.package]
+    for i in range(len(projects) + 1):
+        if i == len(queue):
+            break
+        for name in _py_deps(projects.get(queue[i], {})):
+            dir = by_name.get(name)
+            if dir != None and dir not in queue:
+                queue.append(dir)
+                inputs.append("//" + _under(dir))
+    tool = ctx.attrs.get("tool", ctx.name)
+    cmd = (runner + " " if runner and _py_name(tool.split(" ")[0]) in deps else "") + tool
+    return task(description = cmd, run = cmd, inputs = inputs + _PY_SCRATCH)
+
+def discover_python(ctx):
+    """For each Python project: `test` with pytest, `lint` with ruff and `typecheck` with
+    pyright or mypy, when it uses them. A uv workspace's members get only their own
+    tests, as the workspace's lint and type check cover them."""
+    found = {}
+    for dir, toml, member in _py_projects(ctx):
+        prefix = dir + "/" if dir else ""
+        files = [prefix + "pyproject.toml"] + ctx.glob([prefix + "requirements*.txt"])
+        text = " ".join([ctx.read("//" + f) for f in files] + [c for c in _PY_CONFIGS if ctx.exists("//" + prefix + c)]).lower()
+        tool = toml.get("tool", {})
+        tests = ctx.glob([prefix + "**/test_*.py", prefix + "**/*_test.py"])
+        if "pytest" in text and tests:
+            _add(found, dir, "test", {"rule": "python_tool", "tool": "pytest"})
+        if member:
+            continue
+        if "ruff" in text:
+            _add(found, dir, "lint", {"rule": "python_tool", "tool": "ruff check"})
+        if "pyright" in tool or "basedpyright" in tool or "pyrightconfig.json" in text:
+            _add(found, dir, "typecheck", {"rule": "python_tool", "tool": "pyright"})
+        elif "mypy" in tool or "mypy.ini" in text:
+            # Without `files` in its settings, mypy needs to be told what to check.
+            _add(found, dir, "typecheck", {"rule": "python_tool", "tool": "mypy" if "files" in tool.get("mypy", {}) else "mypy ."})
     return found
 
 def _copy_sources(dockerfile):

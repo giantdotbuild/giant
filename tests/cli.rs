@@ -452,7 +452,7 @@ fn init_runs_custom_discoverers() {
     let out = p.run(&["init", "nope"]);
     assert_eq!(out.code, 2);
     assert!(
-        out.stderr.contains("there are: cargo, go, node, cmake, meson, docker, nix, helm, broken"),
+        out.stderr.contains("there are: cargo, go, node, python, cmake, meson, docker, nix, helm, broken"),
         "{}",
         out.all()
     );
@@ -1810,4 +1810,97 @@ fn init_adds_a_root_test_running_every_package_s() {
     ]);
     p.run(&["init", "node", "cmake"]).ok();
     assert!(p.read("giant.toml").contains("ctest"), "{}", p.read("giant.toml"));
+}
+
+#[test]
+fn python_projects_get_cached_checks_run_with_their_package_manager() {
+    let fake = "#!/bin/sh\necho \"${PWD##*/} $*\" >> \"$GIANT_ROOT/calls\"\n";
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        (
+            "pyproject.toml",
+            "[project]\nname = \"app\"\ndependencies = [\"Core[cli]>=1\"]\n\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n\n[tool.ruff]\nline-length = 100\n\n[tool.mypy]\nstrict = true\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+        ),
+        ("uv.lock", ""),
+        ("tests/test_app.py", ""),
+        (
+            "packages/core/pyproject.toml",
+            "[project]\nname = \"core\"\ndependencies = [\"util_lib\"]\n\n[dependency-groups]\ndev = [\"pytest\"]\n",
+        ),
+        ("packages/core/tests/test_core.py", ""),
+        ("packages/util/pyproject.toml", "[project]\nname = \"util-lib\"\n"),
+        ("packages/other/pyproject.toml", "[project]\nname = \"other\"\n\n[tool.pytest.ini_options]\n"),
+        ("packages/other/test_other.py", ""),
+        // A test fixture inside a project gets nothing.
+        ("tests/fixtures/sample/pyproject.toml", "[project]\nname = \"sample\"\n[tool.pytest.ini_options]\n"),
+        ("bin/uv", fake),
+        ("bin/ruff", fake),
+    ]);
+    let bin = p.root().join("bin");
+    for tool in ["uv", "ruff"] {
+        fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| Run::from(p.cmd(args).env("PATH", &path).output().unwrap()).ok();
+    let calls = || {
+        let c = fs::read_to_string(p.root().join("calls")).unwrap_or_default();
+        let _ = fs::remove_file(p.root().join("calls"));
+        c
+    };
+    run(&["init", "python"]);
+    let root = p.read("giant.toml");
+    for tool in ["pytest", "ruff check", "mypy ."] {
+        assert!(root.contains(&format!("rule = \"python_tool\"\ntool = \"{tool}\"")), "{tool}: {root}");
+    }
+    let core = p.read("packages/core/giant.toml");
+    assert!(core.contains("[task.test]") && !core.contains("[task.lint]"), "{core}");
+    assert!(!p.root().join("packages/util/giant.toml").exists());
+    assert!(!p.root().join("tests/fixtures/sample/giant.toml").exists());
+
+    run(&["//packages/core:test"]);
+    assert_eq!(calls(), "core run pytest\n");
+    run(&["//packages/core:test"]);
+    assert_eq!(calls(), "", "cached");
+    // Nothing ignores them here, but bytecode and virtualenvs aren't inputs.
+    for f in ["packages/core/__pycache__/a.pyc", "packages/core/.venv/lib/b.py"] {
+        p.write(f, "1");
+    }
+    run(&["//packages/core:test"]);
+    assert_eq!(calls(), "", "still cached");
+    // core depends on util-lib (names compare normalized), so a change there reruns it.
+    fs::write(p.root().join("packages/util/x.py"), "1").unwrap();
+    run(&["//packages/core:test"]);
+    assert_eq!(calls(), "core run pytest\n");
+    fs::write(p.root().join("packages/other/x.py"), "1").unwrap();
+    run(&["//packages/core:test"]);
+    assert_eq!(calls(), "", "other isn't a dependency");
+    // ruff is configured but not a dependency (it comes from pre-commit, say), so it runs from the PATH.
+    run(&["lint"]);
+    let c = calls();
+    assert!(c.ends_with(" check\n") && !c.contains(" run "), "{c}");
+
+    // Poetry's lock picks poetry; a project with no lock runs the tools as they are.
+    let p = Project::new(&[
+        ("giant.toml", "[workspace]\n"),
+        (
+            "svc/pyproject.toml",
+            "[tool.poetry]\nname = \"svc\"\n\n[tool.poetry.group.dev.dependencies]\npytest = \"*\"\nruff = \"*\"\n",
+        ),
+        ("svc/poetry.lock", ""),
+        ("svc/tests/test_svc.py", ""),
+        ("plain/pyproject.toml", "[project]\nname = \"plain\"\n"),
+        ("plain/requirements-dev.txt", "pytest\n"),
+        ("plain/tests/test_plain.py", ""),
+    ]);
+    p.run(&["init", "python"]).ok();
+    let svc = p.read("svc/giant.toml");
+    assert!(svc.contains("tool = \"pytest\"") && svc.contains("tool = \"ruff check\""), "{svc}");
+    assert!(p.read("plain/giant.toml").contains("tool = \"pytest\""));
+
+    // A new workspace gets the cached test too.
+    let p =
+        Project::new(&[("pyproject.toml", "[project]\nname = \"a\"\n[tool.pytest.ini_options]\n"), ("test_a.py", "")]);
+    p.run(&["init", "python"]).ok();
+    assert!(p.read("giant.toml").contains("[task.test]\nrule = \"python_tool\""), "{}", p.read("giant.toml"));
+    assert!(!p.read("giant.toml").contains("hello"));
 }

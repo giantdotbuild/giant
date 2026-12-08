@@ -1,7 +1,7 @@
 +++
 title = "Containers and Nix"
 description = "Image tasks that build after the binaries they copy in, and flake packages in the same task list."
-weight = 5
+weight = 6
 +++
 
 ## Dockerfiles

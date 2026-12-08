@@ -13,6 +13,7 @@ weight = 2
 | `cargo_clippy` | `crate` (task name) | `cargo clippy -p crate --all-targets --keep-going -- -D warnings`, with the same inputs plus `clippy.toml`. A failed batch reads the failing crates from the output |
 | `go_binary` | `package` (`.`), `out` (`bin/<task name>`) | `go build -o out package`. Inputs: the files of every package it imports from your module or from modules `replace`d by a directory in the workspace, plus their `go.mod` and `go.sum`, and `go.work`. Binaries of one module that need building [batch](@/docs/concepts/caching.md#batches) into one `go build`, unless `package` or `out` is set |
 | `node_script` | `script` (task name), `outputs` | Runs a `package.json` script with the package manager whose lock file is nearest. Inputs: the package's files, the lock file, and the files of every local package it depends on. It runs after those packages' `build` scripts. |
+| `python_tool` | `tool` (default: the task name) | Runs a Python tool, like `pytest` or `ruff check`, with `uv run`, `poetry run` or `pdm run` for the nearest lock file, when the project or its workspace root depends on the tool; otherwise from the PATH. Inputs: the project's files, the lock file and the workspace root's `pyproject.toml`, and the files of every local project it depends on, leaving out bytecode, tool caches and virtualenvs. |
 | `meson_build` | none | `meson setup build && meson compile -C build` in the package. With giant's sccache server running, sccache goes in front of the compilers set in the environment |
 
 `profile` takes `release`, `dev` (or `debug`), or the name of a custom cargo profile.
@@ -38,6 +39,7 @@ Run by `giant init`, in this order.
 | `cargo` | `Cargo.toml` | per crate: a `cargo_binary` task per binary, `test` and `lint`. cargo-fuzz crates are skipped |
 | `go` | `go.mod` | a `go_binary` task per main package, and `test` (`go test ./...`) per module |
 | `node` | `package.json` | a task per script, with npm, pnpm, yarn or bun depending on the lock file. `test`, `lint`, `typecheck` and `check` use `node_script`, and so does `build` when the entry points name a build directory like `dist`, which becomes its output |
+| `python` | `pyproject.toml` | per project: `test` (pytest, when it's configured and there are tests), `lint` (ruff) and `typecheck` (pyright, or mypy), all `python_tool`. Members of a uv workspace only get `test`; projects inside another one are fixtures and get nothing |
 | `cmake` | `CMakeLists.txt` | per topmost project: `build` (`cmake -S . -B build && cmake --build build`) and `test` (`ctest -j "$GIANT_JOBS"`) when it enables tests |
 | `meson` | `meson.build` | per topmost project: `build` (`meson_build`) and `test` (`meson test`, with every slot) when it declares tests |
 | `docker` | `Dockerfile`, `Dockerfile.*`, `*.Dockerfile` | an `image` task running `docker build`, depending on the cargo and Go binaries it copies in |

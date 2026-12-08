@@ -1,7 +1,7 @@
 +++
 title = "Sharing a cache"
 description = "Run a small HTTP cache server, let CI fill it, and everyone else gets cache hits."
-weight = 6
+weight = 7
 +++
 
 ## The server

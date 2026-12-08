@@ -47,9 +47,6 @@ fn guesses(dir: &Path) -> Vec<Guess> {
             g("test", "Run the tests", test),
         ];
     }
-    if has("pyproject.toml") {
-        return vec![g("test", "Run the tests", "pytest")];
-    }
     Vec::new()
 }
 
@@ -163,7 +160,8 @@ pub fn render(dir: &Path) -> String {
         return s;
     }
     let tasks = guesses(dir);
-    if tasks.is_empty() {
+    // Python's discoverer fills in a project's tasks.
+    if tasks.is_empty() && !dir.join("pyproject.toml").exists() {
         s.push_str("[task]\nhello = \"echo hello from giant\"\n");
     }
     for (i, t) in tasks.iter().enumerate() {
