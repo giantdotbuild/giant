@@ -97,10 +97,15 @@ def _cargo_batched(ctx, cmd, after = [], config = [], failed = None):
         batch = batch,
     )
 
+# cargo names a crate that failed to build. Build errors stop other crates
+# building too, unless cargo runs with --keep-going.
+_CARGO_BUILD_FAILED = r"^error: could not compile `([^`]+)`"
+
 # A nextest failure, crash or timeout names the test's binary, `crate` or
-# `crate::name`. Exit code 100 means tests failed; others mean the build did.
+# `crate::name`. Exit code 100 means tests failed; on others, such as a build
+# error, the crates not named may not have run.
 _NEXTEST_FAILED = {
-    "pattern": r"^\s+(?:FAIL|SIG[A-Z]+|TIMEOUT|ABORT|LEAK-FAIL) \[[^\]]*\] (?:\(\s*\d+/\d+\) )?([^:\s]+)",
+    "pattern": r"^\s+(?:FAIL|SIG[A-Z]+|TIMEOUT|ABORT|LEAK-FAIL) \[[^\]]*\] (?:\(\s*\d+/\d+\) )?([^:\s]+)|" + _CARGO_BUILD_FAILED,
     "exit": [100],
 }
 
@@ -117,7 +122,9 @@ def cargo_test(ctx):
 
 def cargo_clippy(ctx):
     """Lint a crate with clippy, warnings as errors; cached like cargo_test. attrs: crate."""
-    return _cargo_batched(ctx, ["cargo", "clippy"], ["--all-targets", "--", "-D", "warnings"], ["clippy.toml", ".clippy.toml"])
+    after = ["--all-targets", "--keep-going", "--", "-D", "warnings"]
+    failed = {"pattern": _CARGO_BUILD_FAILED, "exit": [101]}
+    return _cargo_batched(ctx, ["cargo", "clippy"], after, ["clippy.toml", ".clippy.toml"], failed)
 
 def go_binary(ctx):
     """Build a Go main package. attrs: package (.), out (bin/<name>)."""

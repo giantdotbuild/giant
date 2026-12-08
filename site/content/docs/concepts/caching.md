@@ -125,7 +125,8 @@ which ones failed, and caches the ones that pass.
 
 Rerunning repeats work the batch already did. When the tool's output says which tasks failed,
 `failed` lets giant read it instead. `pattern` matches the line a failure prints and captures the
-task's `id`, and `exit` lists the exit codes that mean tests failed rather than the build:
+task's `id` (with several groups, the first that matched), and `exit` lists the exit codes that
+mean tests failed rather than the build:
 
 ```toml,name=svc/api/giant.toml
 [task.test]

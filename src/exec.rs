@@ -531,7 +531,7 @@ fn named_failures(members: &[Member], log: &[u8], sf: StepFailed) -> Option<(BTr
     let (pattern, exit) = members[0].batch().failed.as_ref()?;
     let named: BTreeSet<String> = String::from_utf8_lossy(log)
         .lines()
-        .filter_map(|l| Some(pattern.captures(l)?.get(1)?.as_str().to_string()))
+        .filter_map(|l| Some(pattern.captures(l)?.iter().skip(1).flatten().next()?.as_str().to_string()))
         .collect();
     let ids: BTreeSet<&str> = members.iter().filter_map(|m| m.batch().id.as_deref()).collect();
     let rest_passed = exit.is_empty() || sf.0.is_some_and(|c| exit.contains(&c));

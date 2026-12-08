@@ -1331,16 +1331,25 @@ fn cargo_tests_and_lints_of_changed_crates_batch() {
             .collect()
     };
     assert_eq!(commands(&["//...:test"]), ["cargo test -p a -p b"]);
-    assert_eq!(commands(&["//...:clippy"]), ["cargo clippy -p a -p b --all-targets -- -D warnings"]);
+    assert_eq!(commands(&["//...:clippy"]), ["cargo clippy -p a -p b --all-targets --keep-going -- -D warnings"]);
     assert!(commands(&["//...:test"]).is_empty(), "both cached");
     p.write("b/src/lib.rs", "#[test]\nfn still_works() {}\n");
     assert_eq!(commands(&["//...:test"]), ["cargo test -p b"]);
+    // A lint in a fails it alone: b passes in the batch without running again.
+    p.write("a/src/lib.rs", "pub fn f() {\n    let unused = 1;\n}\n");
+    p.write("b/src/lib.rs", "pub fn g() {}\n");
+    let out = p.run(&["--events", "-", "//...:clippy"]);
+    assert_ne!(out.code, 0);
+    assert_eq!(out.stdout.matches("\"event\":\"command\"").count(), 1, "{}", out.stderr);
+    assert!(commands(&["//b:clippy"]).is_empty(), "b passed");
 }
 
 #[test]
 fn cargo_tests_can_run_with_nextest() {
-    // The fake prints a failure the way nextest does for each crate listed in `bad`.
+    // The fake prints a failure the way nextest does for each crate listed in `bad`, and a build
+    // error the way cargo does for one listed in `broken`.
     let fake = "#!/bin/sh\necho \"$@\" >> \"$GIANT_ROOT/calls\"\ncode=0\n\
+                for c in $(cat \"$GIANT_ROOT/broken\"); do case \" $* \" in *\" $c \"*) echo \"error: could not compile \\`$c\\` (lib test) due to 1 previous error\"; exit 101;; esac; done\n\
                 for c in $(cat \"$GIANT_ROOT/bad\"); do echo \"        FAIL [   0.004s] (1/2) $c::it works\"; code=100; done\n\
                 echo '  TRY 1 FAIL [   0.001s] a flaky'\nexit $code\n";
     let p = Project::new(&[
@@ -1350,6 +1359,7 @@ fn cargo_tests_can_run_with_nextest() {
         ("a/src/lib.rs", ""),
         ("b/src/lib.rs", ""),
         ("bad", ""),
+        ("broken", ""),
         ("bin/cargo-nextest", fake),
     ]);
     let bin = p.root().join("bin");
@@ -1376,6 +1386,15 @@ fn cargo_tests_can_run_with_nextest() {
     p.write("bad", "");
     run(&["//...:test"]).ok();
     assert_eq!(calls(), "nextest run -p b --no-tests=pass --no-fail-fast\n");
+    // A crate in `broken` fails to build, and no tests run: b fails and a runs again.
+    p.write("broken", "b\n");
+    p.write("a/src/lib.rs", "// 3\n");
+    p.write("b/src/lib.rs", "// 3\n");
+    assert_eq!(run(&["//...:test"]).code, 101);
+    assert_eq!(
+        calls(),
+        "nextest run -p a -p b --no-tests=pass --no-fail-fast\nnextest run -p a --no-tests=pass --no-fail-fast\n"
+    );
 }
 
 #[test]
