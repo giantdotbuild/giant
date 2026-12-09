@@ -44,6 +44,9 @@ struct Cli {
     /// Print every task's output as it comes, instead of a live status
     #[arg(long, global = true)]
     stream: bool,
+    /// No progress line after each task in streamed output
+    #[arg(long, global = true, env = "GIANT_NO_PROGRESS", value_parser = clap::builder::FalseyValueParser::new())]
+    no_progress: bool,
     /// Print commands and cache decisions
     #[arg(short, long, global = true)]
     verbose: bool,
@@ -431,7 +434,7 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, mut jobs: Vec<Job>) -> R
     let bus = Bus::default();
     // CI logs keep every line, so they get all of it as it comes.
     let stream = cli.stream || std::env::var_os("CI").is_some();
-    bus.add(Box::new(ui::Terminal::new(verbosity, runnable, width, stream, stdout_taken)));
+    bus.add(Box::new(ui::Terminal::new(verbosity, runnable, width, stream, !cli.no_progress, stdout_taken)));
     for spec in sinks {
         bus.add(events::open_sink(spec, &ws.root)?);
     }

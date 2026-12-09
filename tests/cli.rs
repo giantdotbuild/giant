@@ -2406,6 +2406,18 @@ fn ci_streams_task_output_instead_of_the_live_status() {
     };
     assert!(in_terminal(None).contains(" running"), "the live status shows on a terminal");
     let ci = in_terminal(Some("true"));
-    assert!(!ci.contains(" running") && !ci.contains("\x1b[J"), "{ci:?}");
+    assert!(!ci.contains("\x1b[J"), "no redraws: {ci:?}");
     assert!(ci.contains("from-a") && ci.contains("from-b"), "{ci:?}");
+}
+
+#[test]
+fn streamed_output_shows_progress_as_tasks_finish() {
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.a]\nrun = 'echo a'\n[task.b]\nrun = 'sleep 0.2; echo b'\n[task.all]\ndeps = ['a', 'b']\n",
+    )]);
+    assert!(p.run(&["all"]).ok().stderr.contains("1/2 done"));
+    let quiet = Run::from(p.cmd(&["all"]).env("GIANT_NO_PROGRESS", "1").output().unwrap()).ok();
+    assert!(!quiet.stderr.contains("1/2 done"), "{}", quiet.all());
+    assert!(!p.run(&["--no-progress", "all"]).ok().stderr.contains("1/2 done"));
 }

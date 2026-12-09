@@ -74,6 +74,9 @@ pub struct Terminal {
     failures: Vec<String>,
     tasks: usize,
     live: Option<Live>,
+    progress: Progress,
+    /// Streamed output gets a progress line as each task finishes.
+    progress_lines: bool,
     /// Events go to stdout (`--events -`), so task output goes to stderr.
     stdout_taken: bool,
     /// Several tasks without `--stream` or `-v`: output is kept, and only a
@@ -87,9 +90,6 @@ pub struct Terminal {
 /// output is only printed when a task fails.
 #[derive(Default)]
 struct Live {
-    total: usize,
-    done: usize,
-    cached: usize,
     /// Start time and latest output line of each running task.
     running: BTreeMap<String, (Instant, String)>,
     /// Tasks that have the terminal to themselves; no status while they run.
@@ -99,6 +99,22 @@ struct Live {
     drawn: usize,
 }
 
+/// How far the run is, for the live status and the progress lines of streamed output.
+#[derive(Default)]
+struct Progress {
+    total: usize,
+    done: usize,
+    cached: usize,
+    running: HashSet<String>,
+}
+
+impl Progress {
+    fn summary(&self) -> String {
+        let cached = if self.cached > 0 { format!(" · {} cached", self.cached) } else { String::new() };
+        format!("{}/{} done{cached} · {} running", self.done, self.total, self.running.len())
+    }
+}
+
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MAX_SHOWN: usize = 8;
 
@@ -106,16 +122,26 @@ const PALETTE: [&str; 6] = ["36", "33", "35", "34", "32", "96"];
 
 impl Terminal {
     /// `runnable` is how many tasks have commands; `stream` prints all output
-    /// instead of the live status.
-    pub fn new(verbosity: Verbosity, runnable: usize, width: usize, stream: bool, stdout_taken: bool) -> Terminal {
+    /// instead of the live status, with a progress line after each task if `progress`.
+    pub fn new(
+        verbosity: Verbosity,
+        runnable: usize,
+        width: usize,
+        stream: bool,
+        progress: bool,
+        stdout_taken: bool,
+    ) -> Terminal {
         let prefix = runnable > 1;
         let live = prefix && !stream && verbosity == Verbosity::Normal && std::io::stderr().is_terminal();
+        let buffered = prefix && !stream && verbosity <= Verbosity::Normal;
         Terminal {
             style: Style::detect(),
             verbosity,
             prefix,
-            live: live.then(|| Live { total: runnable, ..Default::default() }),
-            buffered: prefix && !stream && verbosity <= Verbosity::Normal,
+            live: live.then(Live::default),
+            progress: Progress { total: runnable, ..Default::default() },
+            progress_lines: progress && prefix && !buffered && verbosity >= Verbosity::Normal,
+            buffered,
             stdout_taken,
             width,
             reasons: HashMap::new(),
@@ -178,11 +204,7 @@ impl Terminal {
             lines.push(s.dim(&format!("  … and {} more", live.running.len() - MAX_SHOWN)));
         }
         let spin = SPINNER[live.frame % SPINNER.len()];
-        let mut summary = format!("{}/{} done", live.done, live.total);
-        if live.cached > 0 {
-            summary += &format!(" · {} cached", live.cached);
-        }
-        lines.push(format!("{} {summary} · {} running", s.cyan(spin), live.running.len()));
+        lines.push(format!("{} {}", s.cyan(spin), self.progress.summary()));
         // Autowrap off while drawing: long lines are clipped, so `drawn` stays right.
         let _ = write!(std::io::stderr(), "\x1b[?7l{}\x1b[?7h", lines.join("\n"));
         if let Some(live) = &mut self.live {
@@ -249,6 +271,7 @@ impl Terminal {
                 }
             }
             Event::TaskStarted { task, attached, .. } => {
+                self.progress.running.insert(task.clone());
                 if let Some(live) = &mut self.live {
                     if *attached {
                         live.attached.insert(task.clone());
@@ -288,10 +311,12 @@ impl Terminal {
             }
             Event::TaskFinished { task, status, exit_code, duration_ms, error } => {
                 if let Some(live) = &mut self.live {
-                    let started = live.running.remove(task).is_some() | live.attached.remove(task);
-                    live.done += usize::from(started);
-                    live.cached += usize::from(matches!(status, Status::Cached | Status::Fresh | Status::Exists));
+                    live.running.remove(task);
+                    live.attached.remove(task);
                 }
+                let p = &mut self.progress;
+                p.done += usize::from(p.running.remove(task));
+                p.cached += usize::from(matches!(status, Status::Cached | Status::Fresh | Status::Exists));
                 let name = self.colored_name(task);
                 let reason =
                     self.reasons.remove(task).map(|r| format!(" {}", s.dim(&format!("({r})")))).unwrap_or_default();
@@ -327,6 +352,9 @@ impl Terminal {
                 // Buffered output wasn't printed, so show the end of it now.
                 if *status == Status::Failed && self.buffered {
                     self.print_tail(&mut err, task);
+                }
+                if self.progress_lines && !self.progress.running.is_empty() {
+                    let _ = writeln!(err, "{}", s.dim(&format!("⋯ {}", self.progress.summary())));
                 }
             }
             Event::BuildFinished { ok, duration_ms, ran, cached, failed, skipped } => {

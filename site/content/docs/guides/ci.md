@@ -24,7 +24,8 @@ deps = ["//...:lint", "//...:test"]
 ```
 
 CI runners set `CI`, and with it the log gets every task's output as it comes, each line
-prefixed with the task's name.
+prefixed with the task's name, and a progress line like `7/16 done · 5 cached · 8 running` after
+each task finishes. `--no-progress` or `GIANT_NO_PROGRESS=1` leaves those out.
 
 With a shared cache, set `GIANT_CACHE_COMPILERS=1` and `CARGO_INCREMENTAL=0` in CI too, so go and
 sccache reuse compiled packages and crates from earlier runs. See
