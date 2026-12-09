@@ -23,8 +23,8 @@ description = "Everything CI runs"
 deps = ["//...:lint", "//...:test"]
 ```
 
-The log shows a line per task and the output of the ones that fail. Add `--stream` if you want
-every task's output in the CI log.
+CI runners set `CI`, and with it the log gets every task's output as it comes, each line
+prefixed with the task's name.
 
 With a shared cache, set `GIANT_CACHE_COMPILERS=1` and `CARGO_INCREMENTAL=0` in CI too, so go and
 sccache reuse compiled packages and crates from earlier runs. See

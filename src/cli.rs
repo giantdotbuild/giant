@@ -429,7 +429,9 @@ fn execute_plan(cli: &Cli, ws: &Workspace, plan: &Plan, mut jobs: Vec<Job>) -> R
     let sinks: Vec<&String> = ws.settings.events.sinks.iter().chain(&cli.events).collect();
     let stdout_taken = sinks.iter().any(|s| *s == "-");
     let bus = Bus::default();
-    bus.add(Box::new(ui::Terminal::new(verbosity, runnable, width, cli.stream, stdout_taken)));
+    // CI logs keep every line, so they get all of it as it comes.
+    let stream = cli.stream || std::env::var_os("CI").is_some();
+    bus.add(Box::new(ui::Terminal::new(verbosity, runnable, width, stream, stdout_taken)));
     for spec in sinks {
         bus.add(events::open_sink(spec, &ws.root)?);
     }

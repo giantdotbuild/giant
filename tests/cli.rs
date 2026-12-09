@@ -2384,3 +2384,28 @@ fn cargo_tasks_key_on_rustc() {
     let out = run();
     assert!(!out.all().contains("up to date"), "{}", out.all());
 }
+
+#[test]
+fn ci_streams_task_output_instead_of_the_live_status() {
+    // Some CI runners give steps a terminal, but their logs keep every redraw.
+    if Command::new("script").arg("--version").output().is_err() {
+        return;
+    }
+    let p = Project::new(&[(
+        "giant.toml",
+        "[task.a]\nrun = 'sleep 0.3; echo from-a'\n[task.b]\nrun = 'sleep 0.3; echo from-b'\n[task.all]\ndeps = ['a', 'b']\n",
+    )]);
+    let in_terminal = |ci: Option<&str>| {
+        let line = format!("{} all", env!("CARGO_BIN_EXE_giant"));
+        let mut cmd = Command::new("script");
+        cmd.args(["-qec", &line, "/dev/null"]).current_dir(p.root()).env_remove("CI");
+        if let Some(v) = ci {
+            cmd.env("CI", v);
+        }
+        String::from_utf8_lossy(&cmd.output().unwrap().stdout).into_owned()
+    };
+    assert!(in_terminal(None).contains(" running"), "the live status shows on a terminal");
+    let ci = in_terminal(Some("true"));
+    assert!(!ci.contains(" running") && !ci.contains("\x1b[J"), "{ci:?}");
+    assert!(ci.contains("from-a") && ci.contains("from-b"), "{ci:?}");
+}
