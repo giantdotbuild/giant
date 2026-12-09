@@ -43,7 +43,11 @@ to the workspace root with `//`, and the crates that depend on it get them too:
 ```toml,name=Cargo.toml
 [package.metadata.giant]
 data = ["//sdks/python"]
+env = ["APP_VERSION"]
 ```
+
+`env` lists the environment variables a crate bakes in with `env!` or `option_env!`, so a build with
+a different value doesn't come from the cache.
 
 `cargo_binary` builds with `--release` by default; `profile = "dev"` changes that. For another
 platform, set `target`, and `subcommand = "zigbuild"` to link with cargo-zigbuild:

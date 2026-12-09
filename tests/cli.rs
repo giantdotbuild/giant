@@ -2228,3 +2228,32 @@ fn cargo_binaries_batch_by_profile_target_and_subcommand() {
     assert!(out.stderr.contains("✗ a:bin") && !out.stderr.contains("✗ b:bin"), "{}", out.stderr);
     assert!(commands(&["//b:bin"]).is_empty(), "b was built in the batch");
 }
+
+#[test]
+fn cargo_crates_declare_environment_variables_they_read() {
+    let tasks = |name: &str| format!("[task.test]\nrule = 'cargo_test'\ncrate = '{name}'\n");
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
+        ("giant.toml", ""),
+        // a bakes in a variable, so it declares it, and b, built on a, gets it too.
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [package.metadata.giant]\nenv = [\"GREETING\"]\n",
+        ),
+        ("a/src/lib.rs", "pub const GREETING: Option<&str> = option_env!(\"GREETING\");\n"),
+        ("a/giant.toml", &tasks("a")),
+        (
+            "b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\na = { path = \"../a\" }\n",
+        ),
+        ("b/src/lib.rs", "#[test]\nfn greets() {\n    assert_eq!(a::GREETING, Some(\"hi\"));\n}\n"),
+        ("b/giant.toml", &tasks("b")),
+    ]);
+    let run = |greeting: &str| Run::from(p.cmd(&["//...:test"]).env("GREETING", greeting).output().unwrap());
+    run("hi").ok();
+    assert!(run("hi").ok().all().contains("up to date"));
+    let out = run("bye");
+    assert_ne!(out.code, 0, "b sees the new greeting: {}", out.all());
+    assert!(out.all().contains("✗ b:test"), "{}", out.all());
+}

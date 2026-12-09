@@ -48,10 +48,12 @@ def _cargo_inputs(meta, crate):
     for p in _cargo_closure(meta, crate):
         dir = relpath(_parent(p["manifest_path"]))
         inputs.append(_under(dir))
-        # Files a crate reads from outside its directory, like an `include_str!` of a shared
-        # file: `[package.metadata.giant] data`, relative to the crate or `//` for the root.
-        data = ((p.get("metadata") or {}).get("giant") or {}).get("data", [])
-        inputs.extend([d if d.startswith("//") else (dir + "/" if dir else "") + d for d in data])
+        # What a crate reads besides its own files, from `[package.metadata.giant]`: `data`,
+        # files outside its directory, like an `include_str!` of a shared file, relative to the
+        # crate or `//` for the root; `env`, variables it bakes in with `env!` or `option_env!`.
+        giant = (p.get("metadata") or {}).get("giant") or {}
+        inputs.extend([d if d.startswith("//") else (dir + "/" if dir else "") + d for d in giant.get("data", [])])
+        inputs.extend(["$" + v for v in giant.get("env", [])])
     root = meta["workspace_root"]
     inputs.extend([relpath(root + "/" + f) for f in ["Cargo.lock"] + _CARGO_CONFIG])
     # Build output nested in a crate (a guest crate built by build.rs) isn't source.
