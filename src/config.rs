@@ -108,6 +108,9 @@ pub struct TaskConfig {
     /// Globs (relative to the package; `//` for workspace-relative), `!glob` to
     /// exclude, `$NAME` for environment variables.
     pub inputs: Option<Vec<String>>,
+    /// Programs the task runs, each `name` or `name args`: their identity is part of the key.
+    #[serde(default)]
+    pub tools: Vec<String>,
     #[serde(default)]
     pub outputs: Vec<String>,
     /// Make-style dep file the command writes, listing the files it read.

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -119,7 +119,43 @@ impl Hasher {
 
 /// Whether a program is on `PATH`.
 pub fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+    which(name).is_some()
+}
+
+fn which(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// What identifies a tool, `name` or `name args`, run from `dir`: the store path of one in the nix
+/// store, otherwise what `name args` prints (`--version` without args), or `missing`. Worked out
+/// once per run.
+pub fn tool_fingerprint(tool: &str, dir: &Path) -> String {
+    static SEEN: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+    let mut seen = SEEN.lock().unwrap();
+    if let Some(f) = seen.get(tool) {
+        return f.clone();
+    }
+    let mut words = tool.split_whitespace();
+    let path = words.next().and_then(which);
+    let store = path.as_ref().and_then(|p| fs::canonicalize(p).ok()).and_then(|real| {
+        let entry = real.strip_prefix("/nix/store").ok()?.components().next()?;
+        Some(Path::new("/nix/store").join(entry).display().to_string())
+    });
+    let f = match (path, store) {
+        (None, _) => "missing".to_string(),
+        (Some(_), Some(store)) => store,
+        // Run by the name found on PATH: proxies like rustup's pick the tool by it.
+        (Some(path), None) => {
+            let args: Vec<_> = words.collect();
+            let args = if args.is_empty() { vec!["--version"] } else { args };
+            match std::process::Command::new(path).args(args).current_dir(dir).output() {
+                Ok(out) => hash_bytes(&[out.stdout, out.stderr].concat()),
+                Err(_) => "missing".to_string(),
+            }
+        }
+    };
+    seen.insert(tool.to_string(), f.clone());
+    f
 }
 
 /// A per-label state file in `dir`.
@@ -322,6 +358,17 @@ pub fn hash_all(hasher: &Hasher, files: &[RelPath]) -> Result<BTreeMap<RelPath, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_in_the_nix_store_is_its_store_path() {
+        // Only where sh comes from the nix store.
+        let Some(real) = which("sh").and_then(|p| fs::canonicalize(p).ok()).filter(|p| p.starts_with("/nix/store"))
+        else {
+            return;
+        };
+        let f = tool_fingerprint("sh", Path::new("/"));
+        assert!(real.starts_with(&f) && f.matches('/').count() == 3, "{f}");
+    }
 
     fn touch(root: &Path, rel: &str, text: &str) {
         let p = root.join(rel);

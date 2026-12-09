@@ -72,8 +72,10 @@ If `nix` isn't installed, the discoverer quietly finds nothing.
 
 ## Lock files
 
-Put `flake.lock` or `devenv.lock` in `[workspace] inputs` (init does it when it creates the
-workspace), so cached tasks rerun when the toolchain changes underneath them.
+Tasks key on the tools they run, and a tool from the nix store counts by its store path, so a
+cached task reruns when one of its tools changes and not when something else in the environment
+does. `flake.lock` and `devenv.lock` don't belong in `[workspace] inputs`: any change to them
+would rerun everything.
 
 ## Tools giant doesn't install
 

@@ -13,7 +13,7 @@ Only in the root `giant.toml`.
 shell = ["bash", "-euo", "pipefail", "-c"]   # default: ["sh", "-eu", "-c"]
 jobs = 8                                     # default: number of CPUs
 discover = ["//tools/discover.star:helm"]    # extra discoverers for giant init
-inputs = ["devenv.lock", "$RUSTFLAGS"]       # inputs of every cached task
+inputs = [".nvmrc", "$RUSTFLAGS"]            # inputs of every cached task
 
 [workspace.cache]
 dir = ".cache/giant"                         # default: $GIANT_CACHE_DIR or ~/.cache/giant
@@ -69,6 +69,7 @@ run = "cargo build --release"
 | `shell` | Overrides the workspace shell |
 | `inputs` | Makes the task cached. Globs, `!excludes`, `$VARS` and `$PREFIX*` |
 | `outputs` | Files and directories the task produces, restored on a cache hit |
+| `tools` | Programs the task runs, each `name` or `name args`; see [Tools](@/docs/concepts/caching.md#tools) |
 | `depfile` | A Make-style dep file the command writes, to narrow `inputs`. It narrows only the file types it lists |
 | `exists` | A command that succeeds when the result already exists elsewhere, like an image in a registry. Checked on a cache miss; see [Results kept elsewhere](@/docs/concepts/caching.md#results-kept-elsewhere) |
 | `batch` | `{ group, run, each, after, id, failed }`: tasks of one group that miss the cache together run as one command: `run`, each task's `each`, then `after`. `failed` reads which tasks failed from the output; see [Batches](@/docs/concepts/caching.md#batches) |

@@ -124,10 +124,9 @@ pub fn render(dir: &Path) -> String {
     let mut s = String::new();
     if !inside_workspace(dir) {
         s.push_str("[workspace]\n");
-        // What pins the toolchain is an input of everything.
+        // What pins the toolchain is an input of everything. Nix locks are left out: they change
+        // with anything in the environment, and tasks key on the tools they run.
         let locks: Vec<_> = [
-            "devenv.lock",
-            "flake.lock",
             "rust-toolchain.toml",
             "rust-toolchain",
             ".tool-versions",
@@ -377,11 +376,11 @@ mod tests {
     #[test]
     fn toolchain_locks_are_workspace_inputs() {
         let tmp = tempfile::tempdir().unwrap();
-        for f in ["devenv.lock", ".nvmrc", ".python-version", "mise.toml"] {
+        for f in ["devenv.lock", "flake.lock", ".nvmrc", ".python-version", "mise.toml"] {
             std::fs::write(tmp.path().join(f), "").unwrap();
         }
         let cfg = Config::parse(&render(tmp.path())).unwrap();
-        assert_eq!(cfg.workspace.unwrap().inputs, ["devenv.lock", ".nvmrc", ".python-version", "mise.toml"]);
+        assert_eq!(cfg.workspace.unwrap().inputs, [".nvmrc", ".python-version", "mise.toml"]);
     }
 
     #[test]

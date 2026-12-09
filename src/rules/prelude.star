@@ -14,6 +14,12 @@ _CARGO_CONFIG = ["Cargo.toml", ".cargo/config.toml", ".cargo/config", "rust-tool
 _CARGO_ENV = ["RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
     "CARGO_BUILD_*", "CARGO_PROFILE_*", "CARGO_TARGET_*", "CC", "CC_*", "CXX", "CXX_*", "CFLAGS*",
     "CXXFLAGS*", "AR", "AR_*", "PKG_CONFIG*"]
+# The programs a cargo command runs, past cargo and rustc, by subcommand.
+_CARGO_TOOLS = {
+    "nextest": ["cargo-nextest"],
+    "clippy": ["clippy-driver -vV"],
+    "zigbuild": ["cargo-zigbuild", "zig version"],
+}
 _ZIGBUILD_OWN_CACHE = 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && CARGO_ZIGBUILD_CACHE_DIR=$d "$@"'
 
 def _cargo_metadata(ctx):
@@ -124,6 +130,7 @@ def _cargo_batched(ctx, cmd, after = [], config = [], failed = None, meta = None
     fields.setdefault("description", " ".join(cmd + each))
     return task(
         run = [wrap + cmd + each + after],
+        tools = ["cargo", "rustc -vV"] + _CARGO_TOOLS.get(cmd[1], []),
         dir = relpath(root),
         inputs = _cargo_inputs(meta, crate) + [relpath(root + "/" + f) for f in config],
         batch = batch,
@@ -218,7 +225,7 @@ def go_binary(ctx):
     moddir = (main.get("Module") or {}).get("Dir", "")
     within = main["Dir"].removeprefix(moddir + "/")
     if pkg != "." or "out" in ctx.attrs or within == main["Dir"] or within.rsplit("/", 1)[-1] != ctx.name:
-        return task(description = "go build " + pkg, run = [["go", "build", "-o", out, pkg]], inputs = inputs, outputs = [out])
+        return task(description = "go build " + pkg, run = [["go", "build", "-o", out, pkg]], inputs = inputs, outputs = [out], tools = ["go version"])
 
     # Binaries of one module batch from its root, so shared packages compile once.
     return task(
@@ -226,6 +233,7 @@ def go_binary(ctx):
         run = [["go", "build", "-o", within + "/" + out, "./" + within]],
         dir = relpath(moddir),
         inputs = inputs,
+        tools = ["go version"],
         outputs = [out],
         batch = {"group": "go build", "run": ["sh", "-c", _GO_BUILD_BATCH, "sh"], "each": ["./" + within]},
     )
@@ -368,6 +376,7 @@ def node_script(ctx):
     return task(
         description = cmd,
         run = cmd,
+        tools = [runner.split(" ")[0], "node"],
         inputs = inputs,
         outputs = ctx.attrs.get("outputs", []),
         deps = deps,
@@ -539,7 +548,7 @@ def python_tool(ctx):
                 inputs.append("//" + _under(dir))
     tool = ctx.attrs.get("tool", ctx.name)
     cmd = (runner + " " if runner and _py_name(tool.split(" ")[0]) in deps else "") + tool
-    return task(description = cmd, run = cmd, inputs = inputs + _PY_SCRATCH)
+    return task(description = cmd, run = cmd, inputs = inputs + _PY_SCRATCH, tools = [cmd.split(" ")[0]])
 
 def discover_python(ctx):
     """For each Python project: `test` with pytest, `lint` with ruff and `typecheck` with

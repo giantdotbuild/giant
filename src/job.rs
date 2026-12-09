@@ -69,6 +69,8 @@ pub struct CacheSpec {
     pub excludes: Vec<String>,
     /// Environment variable names whose values are inputs.
     pub env_inputs: Vec<String>,
+    /// Programs the task runs, as `tools` lists them.
+    pub tools: Vec<String>,
     /// Workspace-relative output patterns.
     pub outputs: Vec<String>,
     /// Workspace-relative dep file path.
@@ -161,6 +163,7 @@ impl Job {
                     inputs,
                     excludes,
                     env_inputs: env_inputs.into_iter().chain(ws_env).collect(),
+                    tools: t.tools.clone(),
                     depfile: t.depfile.as_deref().map(|d| files::to_workspace_pattern(d, &cwd)).transpose()?,
                     workspace,
                     exists: t
@@ -252,6 +255,7 @@ impl Job {
             })
             .map(|(k, val)| (k, val.map(|val| files::hash_bytes(val.as_bytes()))))
             .collect();
+        let tools = spec.tools.iter().map(|t| (t.clone(), files::tool_fingerprint(t, &self.root))).collect();
         let env = self
             .env
             .iter()
@@ -265,6 +269,7 @@ impl Job {
             cwd: self.cwd.clone(),
             env,
             env_inputs,
+            tools,
             files,
             workspace,
             deps,
@@ -300,6 +305,9 @@ pub struct KeyParts {
     pub cwd: RelPath,
     pub env: BTreeMap<String, String>,
     pub env_inputs: BTreeMap<String, Option<String>>,
+    /// `tools`; left out when empty, so keys of tasks without them don't change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, String>,
     pub files: BTreeMap<RelPath, String>,
     /// `[workspace] inputs`; empty for most, and then left out so keys don't change.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -358,6 +366,7 @@ impl KeyParts {
         let new_e: BTreeMap<_, _> = self.env_inputs.iter().map(|(k, v)| (k.clone(), fmt_opt(v))).collect();
         diff_maps(&old_e, &new_e, "env input $", &mut out);
         diff_maps(&old.files, &self.files, "file ", &mut out);
+        diff_maps(&old.tools, &self.tools, "tool ", &mut out);
         diff_maps(&old.workspace, &self.workspace, "workspace input ", &mut out);
         diff_maps(&old.deps, &self.deps, "dependency output ", &mut out);
         out

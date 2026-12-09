@@ -266,6 +266,32 @@ fn env_input_patterns_match_every_variable_with_the_prefix() {
 }
 
 #[test]
+fn tasks_key_on_the_tools_they_run() {
+    let p = Project::new(&[
+        (
+            "giant.toml",
+            "[task.t]\nrun = 'echo ran'\ninputs = []\ntools = ['fake', 'other -V', 'nowhere']\n\
+             [task.u]\nrun = 'echo ran'\ninputs = []\n",
+        ),
+        ("bin/fake", "#!/bin/sh\n[ \"$1\" = --version ] && cat fake-version\n"),
+        ("bin/other", "#!/bin/sh\n[ \"$1\" = -V ] && echo other 1\n"),
+        ("fake-version", "fake 1\n"),
+    ]);
+    for f in ["bin/fake", "bin/other"] {
+        Command::new("chmod").arg("+x").arg(p.root().join(f)).status().unwrap();
+    }
+    let path = format!("{}:{}", p.root().join("bin").display(), std::env::var("PATH").unwrap());
+    let run = |task: &str| Run::from(p.cmd(&[task]).env("PATH", &path).output().unwrap()).ok();
+    assert!(run("t").stdout.contains("ran"));
+    assert!(!run("t").stdout.contains("ran"), "the same tools are a hit");
+    run("u");
+    p.write("fake-version", "fake 2\n");
+    let r = run("t");
+    assert!(r.stderr.contains("tool fake changed"), "{}", r.all());
+    assert!(!run("u").stdout.contains("ran"), "a task without tools doesn't look at them");
+}
+
+#[test]
 fn depfile_narrows_inputs() {
     // The "compiler" reads only the files listed in main.list.
     let p = Project::new(&[
@@ -2324,4 +2350,37 @@ fn zigbuild_commands_each_get_their_own_cache_dir() {
     let (release, dev) = (p.read("zig-release"), p.read("zig-debug"));
     assert_ne!(release, dev);
     assert!(!std::path::Path::new(&release).exists(), "removed after the build");
+}
+
+#[test]
+fn cargo_tasks_key_on_rustc() {
+    let real = String::from_utf8(Command::new("sh").args(["-c", "command -v rustc"]).output().unwrap().stdout).unwrap();
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n"),
+        ("giant.toml", ""),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("a/src/lib.rs", "#[test]\nfn ok() {}\n"),
+        ("a/giant.toml", "[task.test]\nrule = 'cargo_test'\ncrate = 'a'\n"),
+        ("extra", "patch: 1\n"),
+    ]);
+    // A rustc that reports a different build when `extra` changes.
+    let extra = p.root().join("extra");
+    p.write(
+        "bin/rustc",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = -vV ]; then {} -vV; cat {}; else exec {} \"$@\"; fi\n",
+            real.trim(),
+            extra.display(),
+            real.trim()
+        ),
+    );
+    Command::new("chmod").arg("+x").arg(p.root().join("bin/rustc")).status().unwrap();
+    let path = format!("{}:{}", p.root().join("bin").display(), std::env::var("PATH").unwrap());
+    let run = || Run::from(p.cmd(&["//a:test"]).env("PATH", &path).output().unwrap()).ok();
+    run();
+    run(); // the first run writes Cargo.lock, an input
+    assert!(run().all().contains("up to date"));
+    p.write("extra", "patch: 2\n");
+    let out = run();
+    assert!(!out.all().contains("up to date"), "{}", out.all());
 }

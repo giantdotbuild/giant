@@ -37,10 +37,30 @@ you opt into per task.
 - the content of every file matching `inputs`
 - the value of each `$VAR` listed in `inputs`, where `$PREFIX*` stands for every variable whose
   name starts with `PREFIX`
+- the tools listed in `tools`
 - the outputs of each cached dependency
 - the workspace inputs (below)
 
 Dependencies that rerun but produce the same outputs don't invalidate what comes after them.
+
+## Tools
+
+`tools` lists the programs a task runs, each a name or a name and arguments:
+
+```toml,name=giant.toml
+[task.docs]
+run = "mdbook build"
+inputs = ["book.toml", "src"]
+outputs = ["book"]
+tools = ["mdbook", "dot -V"]
+```
+
+giant finds each on the PATH. A tool in the nix store counts by its store path. Any other tool
+counts by what it prints when run with the arguments, `--version` without any, worked out once
+per run. Upgrading a tool reruns the tasks that list it, and nothing else. The built-in rules list
+theirs: cargo and rustc for the cargo rules (and cargo-nextest, clippy-driver or cargo-zigbuild
+and zig, as the subcommand needs), go for `go_binary`, the package manager and node for
+`node_script`, and the tool for `python_tool`.
 
 ## Patterns
 
@@ -70,14 +90,13 @@ Some files matter to every task, like the lock file that pins your toolchain. Li
 
 ```toml,name=giant.toml
 [workspace]
-inputs = ["devenv.lock", "rust-toolchain.toml", "$RUSTFLAGS"]
+inputs = ["rust-toolchain.toml", "$RUSTFLAGS"]
 ```
 
-Upgrading the compiler then invalidates everything, which is what you want. `giant init` adds the
-files at the root that pin toolchains: `devenv.lock`, `flake.lock`, `rust-toolchain(.toml)`,
-`.tool-versions`, `(.)mise.toml`, `.nvmrc`, `.node-version`, `.python-version` and `.go-version`.
-A package's own `.nvmrc` is already an input of its `node_script` tasks, and Go's `toolchain` line
-is in `go.mod`, which `go_binary` reads.
+Changing them then invalidates everything. `giant init` adds the files at the root that pin
+toolchains: `rust-toolchain(.toml)`, `.tool-versions`, `(.)mise.toml`, `.nvmrc`, `.node-version`,
+`.python-version` and `.go-version`. A package's own `.nvmrc` is already an input of its
+`node_script` tasks, and Go's `toolchain` line is in `go.mod`, which `go_binary` reads.
 
 ## Dep files
 

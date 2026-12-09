@@ -93,6 +93,8 @@ pub struct RuleTask {
     pub deps: Vec<String>,
     pub inputs: Option<Vec<String>>,
     #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
     pub outputs: Vec<String>,
     pub depfile: Option<String>,
     #[serde(default)]
@@ -630,7 +632,7 @@ fn split(label: &Label, cfg: &TaskConfig, tasks: Vec<RuleTask>) -> Result<Vec<(S
     Ok(out)
 }
 
-/// Fields set in giant.toml win over the rule's; deps and env are combined.
+/// Fields set in giant.toml win over the rule's; deps, env and tools are combined.
 fn merge(cfg: &TaskConfig, rule: RuleTask) -> TaskConfig {
     let mut out = cfg.clone();
     out.description = out.description.or(rule.description);
@@ -645,6 +647,7 @@ fn merge(cfg: &TaskConfig, rule: RuleTask) -> TaskConfig {
     out.dir = out.dir.or(rule.dir);
     out.deps = rule.deps.into_iter().chain(out.deps).collect();
     out.env = rule.env.into_iter().chain(out.env).collect();
+    out.tools = rule.tools.into_iter().chain(out.tools).collect();
     out.rule = None;
     out.attrs.clear();
     out
