@@ -89,15 +89,18 @@ def cargo_binary(ctx):
     bin = ctx.attrs.get("bin", crate)
     flags, dir = _profile(ctx)
     target = ctx.attrs.get("target")
-    if target:
-        flags = flags + ["--target", target]
-        dir = target + "/" + dir
     meta = _cargo_metadata(ctx)
     if not [t for p in meta["packages"] if p["name"] == crate for t in p["targets"] if t["name"] == bin and "bin" in t["kind"]]:
         fail("crate `{}` has no binary `{}`".format(crate, bin))
     target_dir = meta["target_directory"]
     if not inside(target_dir):
         fail("cargo's target directory {} is outside the workspace, so giant can't cache its binaries; use a `run` task instead".format(target_dir))
+    if target:
+        dir = target + "/" + dir
+        # Every build locks its target dir's host profile, which a cross build uses for build scripts
+        # and proc macros: in a directory of its own, it doesn't wait on builds for other targets.
+        target_dir += "/build-" + target
+        flags = flags + ["--target", target, "--target-dir", target_dir.removeprefix(meta["workspace_root"] + "/")]
     out = target_dir + "/" + dir + "/" + bin
     cmd = ["cargo", ctx.attrs.get("subcommand", "build")] + flags
     # cargo-zigbuild races on its cache dir when builds run side by side: give each command its own.

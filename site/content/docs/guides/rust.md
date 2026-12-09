@@ -66,6 +66,10 @@ target = "aarch64-unknown-linux-musl"
 subcommand = "zigbuild"
 ```
 
+A build for another target goes in a target directory of its own, `target/build-<target>/`, so
+the binary ends up in `target/build-<target>/<target>/release/`. Builds for different targets then
+run side by side; in one target directory, cargo has them take turns.
+
 Each zigbuild command gets its own `CARGO_ZIGBUILD_CACHE_DIR`, since cargo-zigbuild fails when
 builds running side by side share one.
 

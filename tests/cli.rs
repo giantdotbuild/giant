@@ -2248,12 +2248,17 @@ fn cargo_binaries_batch_by_profile_target_and_subcommand() {
         [
             "cargo build --release -p a --bin a -p b --bin b-tool --keep-going".to_string(),
             "cargo build -p b --bin b-tool --keep-going".into(),
-            format!("cargo mybuild --release --target {host} -p b --bin b-tool --keep-going"),
+            format!(
+                "cargo mybuild --release --target {host} --target-dir target/build-{host} -p b --bin b-tool --keep-going"
+            ),
         ]
     );
-    for bin in
-        ["target/release/a", "target/release/b-tool", "target/debug/b-tool", &format!("target/{host}/release/b-tool")]
-    {
+    for bin in [
+        "target/release/a",
+        "target/release/b-tool",
+        "target/debug/b-tool",
+        &format!("target/build-{host}/{host}/release/b-tool"),
+    ] {
         assert!(p.root().join(bin).is_file(), "{bin}");
     }
     assert!(commands(&["all"]).is_empty(), "all cached");
