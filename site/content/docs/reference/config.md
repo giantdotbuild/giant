@@ -67,7 +67,7 @@ run = "cargo build --release"
 | `env` | Environment variables for this task |
 | `dir` | Working directory, relative to the package (`//` for the root) |
 | `shell` | Overrides the workspace shell |
-| `inputs` | Makes the task cached. Globs, `!excludes` and `$VARS` |
+| `inputs` | Makes the task cached. Globs, `!excludes`, `$VARS` and `$PREFIX*` |
 | `outputs` | Files and directories the task produces, restored on a cache hit |
 | `depfile` | A Make-style dep file the command writes, to narrow `inputs`. It narrows only the file types it lists |
 | `exists` | A command that succeeds when the result already exists elsewhere, like an image in a registry. Checked on a cache miss; see [Results kept elsewhere](@/docs/concepts/caching.md#results-kept-elsewhere) |

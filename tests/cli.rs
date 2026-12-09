@@ -251,6 +251,21 @@ fn env_inputs_affect_the_key() {
 }
 
 #[test]
+fn env_input_patterns_match_every_variable_with_the_prefix() {
+    let p = Project::new(&[("giant.toml", "[task.t]\nrun = 'echo ran'\ninputs = ['$CC_*']\n")]);
+    let run = |vars: &[(&str, &str)]| {
+        let mut cmd = p.cmd(&["t"]);
+        cmd.env_remove("CC_a").env_remove("CC_b");
+        Run::from(cmd.envs(vars.iter().copied()).output().unwrap()).ok()
+    };
+    assert!(run(&[("CC_a", "1")]).stdout.contains("ran"));
+    assert!(!run(&[("CC_a", "1"), ("CCX", "1")]).stdout.contains("ran"), "unrelated variables don't count");
+    let r = run(&[("CC_a", "2")]);
+    assert!(r.stderr.contains("$CC_a changed"), "{}", r.all());
+    assert!(run(&[("CC_a", "2"), ("CC_b", "1")]).stdout.contains("ran"), "a new match counts");
+}
+
+#[test]
 fn depfile_narrows_inputs() {
     // The "compiler" reads only the files listed in main.list.
     let p = Project::new(&[
@@ -2256,4 +2271,57 @@ fn cargo_crates_declare_environment_variables_they_read() {
     let out = run("bye");
     assert_ne!(out.code, 0, "b sees the new greeting: {}", out.all());
     assert!(out.all().contains("✗ b:test"), "{}", out.all());
+}
+
+#[test]
+fn cargo_tasks_key_on_the_environment_cargo_and_rustc_read() {
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n"),
+        ("giant.toml", ""),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("a/src/lib.rs", "#[test]\nfn ok() {}\n"),
+        ("a/giant.toml", "[task.test]\nrule = 'cargo_test'\ncrate = 'a'\n"),
+    ]);
+    let run = |vars: &[(&str, &str)]| {
+        let mut cmd = p.cmd(&["//a:test"]);
+        for v in ["RUSTFLAGS", "CARGO_PROFILE_DEV_DEBUG", "CC_wasm32_unknown_unknown", "UNRELATED"] {
+            cmd.env_remove(v);
+        }
+        Run::from(cmd.envs(vars.iter().copied()).output().unwrap()).ok()
+    };
+    run(&[]);
+    run(&[]); // the first run writes Cargo.lock, an input
+    let o = run(&[("UNRELATED", "1")]);
+    assert!(o.all().contains("up to date"), "{}\n{}", o.all(), p.run(&["why", "//a:test"]).all());
+    for var in [("RUSTFLAGS", "--cfg x"), ("CARGO_PROFILE_DEV_DEBUG", "0"), ("CC_wasm32_unknown_unknown", "clang")] {
+        let out = run(&[var]);
+        assert!(!out.all().contains("up to date"), "{} counts: {}", var.0, out.all());
+    }
+}
+
+#[test]
+fn zigbuild_commands_each_get_their_own_cache_dir() {
+    // cargo-zigbuild races on a shared cache dir. The build script records the one it got.
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n"),
+        (".cargo/config.toml", "[alias]\nzigbuild = \"build\"\n"),
+        ("giant.toml", "[task.all]\ndeps = ['//a:release', '//a:dev']\n"),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("a/src/main.rs", "fn main() {}\n"),
+        (
+            "a/build.rs",
+            "fn main() {\n    let dir = std::env::var(\"CARGO_ZIGBUILD_CACHE_DIR\").unwrap();\n    \
+             assert!(std::path::Path::new(&dir).is_dir());\n    \
+             std::fs::write(format!(\"../zig-{}\", std::env::var(\"PROFILE\").unwrap()), dir).unwrap();\n}\n",
+        ),
+        (
+            "a/giant.toml",
+            "[task.release]\nrule = 'cargo_binary'\nsubcommand = 'zigbuild'\ncrate = 'a'\n\
+             [task.dev]\nrule = 'cargo_binary'\nsubcommand = 'zigbuild'\ncrate = 'a'\nprofile = 'dev'\n",
+        ),
+    ]);
+    p.run(&["all"]).ok();
+    let (release, dev) = (p.read("zig-release"), p.read("zig-debug"));
+    assert_ne!(release, dev);
+    assert!(!std::path::Path::new(&release).exists(), "removed after the build");
 }

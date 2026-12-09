@@ -8,6 +8,13 @@
 
 # Files cargo reads besides the crates' own, so changing them invalidates results.
 _CARGO_CONFIG = ["Cargo.toml", ".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]
+# What cargo, rustc and the C compilers build scripts start read from the environment, and change
+# what's built. `NAME*` is every variable starting with NAME. Launchers like sccache are left
+# out: they don't change the result, and a machine with one shares results with one without.
+_CARGO_ENV = ["RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_ENCODED_RUSTDOCFLAGS",
+    "CARGO_BUILD_*", "CARGO_PROFILE_*", "CARGO_TARGET_*", "CC", "CC_*", "CXX", "CXX_*", "CFLAGS*",
+    "CXXFLAGS*", "AR", "AR_*", "PKG_CONFIG*"]
+_ZIGBUILD_OWN_CACHE = 'd=$(mktemp -d) && trap "rm -rf \"$d\"" EXIT && CARGO_ZIGBUILD_CACHE_DIR=$d "$@"'
 
 def _cargo_metadata(ctx):
     return ctx.run_json(
@@ -56,6 +63,7 @@ def _cargo_inputs(meta, crate):
         inputs.extend(["$" + v for v in giant.get("env", [])])
     root = meta["workspace_root"]
     inputs.extend([relpath(root + "/" + f) for f in ["Cargo.lock"] + _CARGO_CONFIG])
+    inputs.extend(["$" + v for v in _CARGO_ENV])
     # Build output nested in a crate (a guest crate built by build.rs) isn't source.
     inputs.append("!//**/target/**")
     return inputs
@@ -86,6 +94,8 @@ def cargo_binary(ctx):
         fail("cargo's target directory {} is outside the workspace, so giant can't cache its binaries; use a `run` task instead".format(target_dir))
     out = target_dir + "/" + dir + "/" + bin
     cmd = ["cargo", ctx.attrs.get("subcommand", "build")] + flags
+    # cargo-zigbuild races on its cache dir when builds run side by side: give each command its own.
+    wrap = ["sh", "-c", _ZIGBUILD_OWN_CACHE, "sh"] if cmd[1] == "zigbuild" else []
     return _cargo_batched(
         ctx,
         cmd,
@@ -93,26 +103,27 @@ def cargo_binary(ctx):
         failed = _CARGO_KEEP_GOING_FAILED,
         meta = meta,
         each = ["--bin", bin],
+        wrap = wrap,
         description = "{} {} ({})".format(" ".join(cmd[:2]), bin, dir),
         outputs = [relpath(out)],
         depfile = relpath(out + ".d"),
     )
 
-def _cargo_batched(ctx, cmd, after = [], config = [], failed = None, meta = None, each = [], **fields):
+def _cargo_batched(ctx, cmd, after = [], config = [], failed = None, meta = None, each = [], wrap = [], **fields):
     """`cmd -p crate each after`, run from the cargo workspace root, so the crates that
     miss the cache together share one cargo command. config: files at that root it
-    reads. failed: how the output names a failing crate, as `batch.failed`. fields:
-    more `task()` fields."""
+    reads. failed: how the output names a failing crate, as `batch.failed`. wrap: a
+    command the whole line runs under. fields: more `task()` fields."""
     crate = ctx.attrs.get("crate", ctx.name)
     meta = meta or _cargo_metadata(ctx)
     root = meta["workspace_root"]
     each = ["-p", crate] + each
-    batch = {"group": " ".join(cmd), "run": cmd, "each": each, "after": after}
+    batch = {"group": " ".join(cmd), "run": wrap + cmd, "each": each, "after": after}
     if failed:
         batch.update(id = crate, failed = failed)
     fields.setdefault("description", " ".join(cmd + each))
     return task(
-        run = [cmd + each + after],
+        run = [wrap + cmd + each + after],
         dir = relpath(root),
         inputs = _cargo_inputs(meta, crate) + [relpath(root + "/" + f) for f in config],
         batch = batch,

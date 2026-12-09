@@ -35,7 +35,8 @@ you opt into per task.
 - the command, shell, arguments and working directory
 - the environment set in config (values are hashed)
 - the content of every file matching `inputs`
-- the value of each `$VAR` listed in `inputs`
+- the value of each `$VAR` listed in `inputs`, where `$PREFIX*` stands for every variable whose
+  name starts with `PREFIX`
 - the outputs of each cached dependency
 - the workspace inputs (below)
 

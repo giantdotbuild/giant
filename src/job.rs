@@ -239,10 +239,18 @@ impl Job {
         let list = globs.walk(&self.root, true)?;
         let files = files::hash_all(hasher, &list)?;
         let workspace = files::hash_all(hasher, &Globs::new(&spec.workspace, &[])?.walk(&self.root, true)?)?;
+        // `NAME*` stands for every variable whose name starts with `NAME`.
         let env_inputs = spec
             .env_inputs
             .iter()
-            .map(|v| (v.clone(), std::env::var(v).ok().map(|val| files::hash_bytes(val.as_bytes()))))
+            .flat_map(|v| match v.strip_suffix('*') {
+                Some(prefix) => std::env::vars()
+                    .filter(|(k, _)| k.starts_with(prefix))
+                    .map(|(k, val)| (k, Some(val)))
+                    .collect::<Vec<_>>(),
+                None => vec![(v.clone(), std::env::var(v).ok())],
+            })
+            .map(|(k, val)| (k, val.map(|val| files::hash_bytes(val.as_bytes()))))
             .collect();
         let env = self
             .env

@@ -36,6 +36,12 @@ binary doesn't compile is still a hit. `cargo_clippy` adds `clippy.toml`. Nested
 directories (say, a guest crate that `build.rs` builds) are left out. `cargo_binary` needs the
 target directory inside the workspace, so it can cache what's built there.
 
+They also key on the environment cargo, rustc and the C compilers of build scripts read:
+`RUSTFLAGS`, `RUSTDOCFLAGS` and their `CARGO_ENCODED_` forms, `CARGO_BUILD_*`, `CARGO_PROFILE_*`,
+`CARGO_TARGET_*`, `CC`, `CXX`, `AR` and their `_<target>` forms, `CFLAGS*`, `CXXFLAGS*` and
+`PKG_CONFIG*`. `RUSTC_WRAPPER` doesn't count, so a machine using sccache shares results with one
+that doesn't.
+
 A crate that reads files outside its directory, like an `include_str!` of a shared file or a test
 that opens a fixture elsewhere, lists them in its `Cargo.toml`. Paths are relative to the crate, or
 to the workspace root with `//`, and the crates that depend on it get them too:
@@ -59,6 +65,9 @@ crate = "cli"
 target = "aarch64-unknown-linux-musl"
 subcommand = "zigbuild"
 ```
+
+Each zigbuild command gets its own `CARGO_ZIGBUILD_CACHE_DIR`, since cargo-zigbuild fails when
+builds running side by side share one.
 
 ## Running
 
