@@ -45,9 +45,8 @@ pub fn start(ws: &Workspace) -> Option<Server> {
     // Cache settings already in the environment win.
     vars.retain(|k, _| std::env::var_os(k).is_none());
     vars.extend([
-        // Unreachable remotes count as errors in sccache's stats instead of
-        // stopping the server, and startup skips a round trip.
-        ("SCCACHE_SKIP_CACHE_CHECK", "1".into()),
+        // sccache checks the remote as it starts and won't start without it:
+        // giant then warns and builds without sccache.
         ("SCCACHE_IDLE_TIMEOUT", "0".into()),
         ("SCCACHE_NO_DAEMON", "1".into()),
         ("SCCACHE_START_SERVER", "1".into()),

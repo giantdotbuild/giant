@@ -1175,8 +1175,13 @@ fn sccache_server_lives_as_long_as_the_run() {
         true,
         "echo \"[$RUSTC_WRAPPER][$SCCACHE_SERVER_PORT]\"; sccache --show-stats >/dev/null && echo server-up",
     );
+    // sccache won't start against a remote it can't reach.
+    let remote = tempfile::tempdir().unwrap();
+    let server = serve(remote.path(), None);
     // Without SCCACHE_DIR, sccache's disk level goes in giant's cache directory.
-    let out = Run::from(with_path(&p, &["show"], &dir).env_remove("SCCACHE_DIR").output().unwrap()).ok();
+    let mut cmd = with_path(&p, &["show"], &dir);
+    cmd.env_remove("SCCACHE_DIR").env("GIANT_REMOTE_CACHE", &server.1);
+    let out = Run::from(cmd.output().unwrap()).ok();
     assert!(out.stdout.contains("[sccache][") && out.stdout.contains("server-up"), "{}", out.all());
     let port = out.stdout.split("][").nth(1).and_then(|s| s.split(']').next()).unwrap().to_string();
     assert!(std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_err(), "server outlived the run");
