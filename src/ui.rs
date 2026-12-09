@@ -238,7 +238,12 @@ impl Terminal {
         let s = &self.style;
         let mut err = std::io::stderr().lock();
         match e {
-            Event::BuildStarted { tasks, .. } => self.tasks = *tasks,
+            Event::BuildStarted { tasks, .. } => {
+                self.tasks = *tasks;
+                if self.progress_lines {
+                    let _ = writeln!(err, "{}", s.dim(&format!("⋯ 0/{} done", self.progress.total)));
+                }
+            }
             Event::Batched { lead, tasks } => {
                 for task in tasks.iter().filter(|t| *t != lead) {
                     self.leads.insert(task.clone(), lead.clone());

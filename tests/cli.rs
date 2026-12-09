@@ -2457,7 +2457,10 @@ fn streamed_output_shows_progress_as_tasks_finish() {
         "giant.toml",
         "[task.a]\nrun = 'echo a'\n[task.b]\nrun = 'sleep 0.2; echo b'\n[task.all]\ndeps = ['a', 'b']\n",
     )]);
-    assert!(p.run(&["all"]).ok().stderr.contains("1/2 done"));
+    let out = p.run(&["all"]).ok();
+    // The first line says planning is over, before any task has finished.
+    assert!(out.stderr.starts_with("⋯ 0/2 done\n"), "{}", out.all());
+    assert!(out.stderr.contains("1/2 done"), "{}", out.all());
     let quiet = Run::from(p.cmd(&["all"]).env("GIANT_NO_PROGRESS", "1").output().unwrap()).ok();
     assert!(!quiet.stderr.contains("1/2 done"), "{}", quiet.all());
     assert!(!p.run(&["--no-progress", "all"]).ok().stderr.contains("1/2 done"));
