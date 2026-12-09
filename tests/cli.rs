@@ -2391,6 +2391,37 @@ fn cargo_tasks_key_on_rustc() {
 }
 
 #[test]
+fn crates_of_one_cargo_workspace_share_one_cargo_metadata() {
+    let real = String::from_utf8(Command::new("sh").args(["-c", "command -v cargo"]).output().unwrap().stdout).unwrap();
+    let p = Project::new(&[
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
+        ("giant.toml", ""),
+        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("a/src/lib.rs", ""),
+        ("a/giant.toml", "[task.lint]\nrule = 'cargo_clippy'\ncrate = 'a'\n"),
+        ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        ("b/src/lib.rs", ""),
+        ("b/giant.toml", "[task.lint]\nrule = 'cargo_clippy'\ncrate = 'b'\n"),
+    ]);
+    // Real workspaces commit Cargo.lock; without one, the first `cargo metadata` writes it.
+    Command::new("cargo").arg("generate-lockfile").current_dir(p.root()).status().unwrap();
+    let log = p.root().join("metadata.log");
+    p.write(
+        "bin/cargo",
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = metadata ] && echo \"$PWD $*\" >> {}\nexec {} \"$@\"\n",
+            log.display(),
+            real.trim()
+        ),
+    );
+    Command::new("chmod").arg("+x").arg(p.root().join("bin/cargo")).status().unwrap();
+    let path = format!("{}:{}", p.root().join("bin").display(), std::env::var("PATH").unwrap());
+    Run::from(p.cmd(&["-n", "//a:lint", "//b:lint"]).env("PATH", &path).output().unwrap()).ok();
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.lines().filter(|l| !l.contains("--no-deps")).count(), 1, "{calls}");
+}
+
+#[test]
 fn ci_streams_task_output_instead_of_the_live_status() {
     // Some CI runners give steps a terminal, but their logs keep every redraw.
     if Command::new("script").arg("--version").output().is_err() {

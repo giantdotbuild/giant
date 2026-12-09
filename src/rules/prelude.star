@@ -27,7 +27,21 @@ def _cargo_metadata(ctx):
         ["cargo", "metadata", "--format-version=1"],
         inputs = ["//**/Cargo.toml", "//**/Cargo.lock", "//**/.cargo/config.toml", "//**/.cargo/config"],
         env = ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "CARGO_HOME"],
+        dir = "//" + _cargo_workspace_dir(ctx),
     )
+
+def _cargo_workspace_dir(ctx):
+    """The nearest directory up from the package whose Cargo.toml has `[workspace]`, so every
+    crate of a workspace shares one `cargo metadata`; the package when there is none."""
+    dir = ctx.package
+    for _ in range(len(dir.split("/")) + 1):
+        manifest = "//" + dir + "/Cargo.toml" if dir else "//Cargo.toml"
+        if ctx.exists(manifest) and "\n[workspace]" in "\n" + ctx.read(manifest):
+            return dir
+        if not dir:
+            break
+        dir = _parent(dir)
+    return ctx.package
 
 def _parent(path):
     return path.rsplit("/", 1)[0] if "/" in path else ""
