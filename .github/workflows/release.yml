@@ -16,12 +16,13 @@ jobs:
       matrix:
         include:
           # Fully static (musl), so they run on any Linux, NixOS and Alpine included.
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { name: linux-x86_64, targets: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { name: linux-aarch64, targets: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          # One runner for both: GitHub is often short of macOS runners.
+          - { name: macos, targets: "aarch64-apple-darwin,x86_64-apple-darwin", os: macos-latest }
     runs-on: ${{ matrix.os }}
     env:
+      TARGETS: ${{ matrix.targets }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       CC_x86_64_unknown_linux_musl: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
@@ -29,22 +30,24 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - run: for t in ${TARGETS//,/ }; do cargo build --locked --release --target "$t"; done
       - name: Check that it's static
         if: runner.os == 'Linux'
-        run: file target/${{ matrix.target }}/release/giant | tee /dev/stderr | grep -q static
+        run: file "target/$TARGETS/release/giant" | tee /dev/stderr | grep -q static
       - name: Package
         run: |
-          name=giant-${{ matrix.target }}
-          tar czf "$name.tar.gz" -C target/${{ matrix.target }}/release giant
-          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          for t in ${TARGETS//,/ }; do
+            name=giant-$t
+            tar czf "$name.tar.gz" -C "target/$t/release" giant
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          done
       - uses: actions/upload-artifact@v7
         with:
-          name: giant-${{ matrix.target }}
-          path: giant-${{ matrix.target }}.tar.gz*
+          name: giant-${{ matrix.name }}
+          path: giant-*.tar.gz*
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
