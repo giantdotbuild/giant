@@ -45,7 +45,8 @@ impl Project {
             .current_dir(self.root())
             .env("GIANT_CACHE_DIR", &self.cache)
             .env("NO_COLOR", "1")
-            .env_remove("GIANT_REMOTE_CACHE");
+            .env_remove("GIANT_REMOTE_CACHE")
+            .env_remove("CI");
         c
     }
 
@@ -1025,7 +1026,11 @@ fn only_failing_output_is_printed_off_a_terminal() {
         "[workspace]\n[task]\nquiet = 'echo noise-from-quiet'\nbad = 'echo clue-from-bad; exit 3'\n[task.both]\ndeps = ['quiet', 'bad']\n",
     )]);
     let mut c = Command::new(env!("CARGO_BIN_EXE_giant"));
-    c.arg("both").current_dir(p.root()).env("GIANT_CACHE_DIR", p.root().join(".c")).env("NO_COLOR", "1");
+    c.arg("both")
+        .current_dir(p.root())
+        .env("GIANT_CACHE_DIR", p.root().join(".c"))
+        .env("NO_COLOR", "1")
+        .env_remove("CI");
     let out = Run::from(c.output().unwrap());
     assert_eq!(out.code, 3, "{}", out.all());
     assert!(out.all().contains("clue-from-bad"), "{}", out.all());
@@ -2424,7 +2429,7 @@ fn crates_of_one_cargo_workspace_share_one_cargo_metadata() {
 #[test]
 fn ci_streams_task_output_instead_of_the_live_status() {
     // Some CI runners give steps a terminal, but their logs keep every redraw.
-    if Command::new("script").arg("--version").output().is_err() {
+    if !cfg!(target_os = "linux") || Command::new("script").arg("--version").output().is_err() {
         return;
     }
     let p = Project::new(&[(
