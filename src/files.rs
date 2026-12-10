@@ -355,6 +355,29 @@ pub fn hash_all(hasher: &Hasher, files: &[RelPath]) -> Result<BTreeMap<RelPath, 
     })
 }
 
+/// Streams `r` to `path` and returns the hash of what it wrote, without holding it in memory.
+pub fn write_hashed(mut r: impl io::Read, path: &Path) -> Result<String> {
+    let mut out = io::BufWriter::new(fs::File::create(path)?);
+    let mut hasher = blake3::Hasher::new();
+    io::copy(&mut r, &mut Tee(&mut out, &mut hasher))?;
+    io::Write::flush(&mut out)?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+/// Writes to both: the file and the hasher.
+struct Tee<'a, A, B>(&'a mut A, &'a mut B);
+
+impl<A: io::Write, B: io::Write> io::Write for Tee<'_, A, B> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write_all(buf)?;
+        self.1.write_all(buf)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

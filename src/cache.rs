@@ -5,7 +5,8 @@
 //! - `ac/<aa>/<key>.json`: action results, named by action key
 //!
 //! The same layout is used for the optional remote: an HTTP server with PUT
-//! support (`giant cache serve`, nginx with WebDAV) or an S3 bucket.
+//! support (`giant cache serve`, nginx with WebDAV) or an S3 bucket. Blobs
+//! there are zstd-compressed and named `<hash>.zst`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -123,6 +124,9 @@ impl Target {
     }
 }
 
+/// zstd's default: about 450MB/s on one core, and a fifth of the size for binaries.
+const ZSTD_LEVEL: i32 = 3;
+
 fn shard(kind: &str, name: &str) -> String {
     format!("{kind}/{}/{name}", &name[..2.min(name.len())])
 }
@@ -195,11 +199,7 @@ impl Store {
         // Only trust a remote entry once every blob it names is local.
         for hash in result.blobs() {
             if !self.blob_path(hash).exists() {
-                let blob = remote.get(&shard("cas", hash))?;
-                if files::hash_bytes(&blob) != *hash {
-                    return None;
-                }
-                write_atomic(&self.blob_path(hash), &blob).ok()?;
+                self.fetch_blob(remote, hash)?;
             }
         }
         write_atomic(&path, &bytes).ok()?;
@@ -214,7 +214,8 @@ impl Store {
             // and carry on with the local cache.
             let upload = || -> Result<()> {
                 for hash in result.blobs() {
-                    remote.put(&shard("cas", hash), &fs::read(self.blob_path(hash))?)?;
+                    let blob = zstd::encode_all(fs::File::open(self.blob_path(hash))?, ZSTD_LEVEL)?;
+                    remote.put(&format!("{}.zst", shard("cas", hash)), &blob)?;
                 }
                 remote.put(&action_shard(key), &bytes)
             };
@@ -225,6 +226,32 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Streams a blob from the remote to the store, checking its hash on the way.
+    fn fetch_blob(&self, remote: &Remote, hash: &str) -> Option<()> {
+        let path = shard("cas", hash);
+        let tmp = self.tmp_path().ok()?;
+        let got = match remote.reader(&format!("{path}.zst")) {
+            Some(r) => files::write_hashed(zstd::Decoder::new(r).ok()?, &tmp),
+            // As giant stored blobs before it compressed them.
+            None => files::write_hashed(remote.reader(&path)?, &tmp),
+        };
+        let dest = self.blob_path(hash);
+        let ok = got.is_ok_and(|h| h == hash)
+            && fs::create_dir_all(dest.parent().expect("blob path has a parent")).is_ok()
+            && fs::rename(&tmp, &dest).is_ok();
+        if !ok {
+            let _ = fs::remove_file(&tmp);
+        }
+        ok.then_some(())
+    }
+
+    /// A fresh path to write to before renaming into the store.
+    fn tmp_path(&self) -> Result<PathBuf> {
+        let dir = self.dir.join("tmp");
+        fs::create_dir_all(&dir)?;
+        Ok(dir.join(format!("{}-{}", std::process::id(), files::unique())))
     }
 
     pub fn put_bytes(&self, bytes: &[u8]) -> Result<String> {
@@ -239,9 +266,7 @@ impl Store {
     /// Copy a file into the store. The hash is computed from the copy, so a file
     /// changing underneath us can't produce a mismatched entry.
     pub fn put_file(&self, src: &Path) -> Result<(String, u64)> {
-        let tmp_dir = self.dir.join("tmp");
-        fs::create_dir_all(&tmp_dir)?;
-        let tmp = tmp_dir.join(format!("{}-{}", std::process::id(), files::unique()));
+        let tmp = self.tmp_path()?;
         let size = fs::copy(src, &tmp).with_context(|| format!("caching {}", src.display()))?;
         let hash = files::hash_reader(fs::File::open(&tmp)?)?;
         let dest = self.blob_path(&hash);
@@ -448,14 +473,15 @@ impl Remote {
         }
     }
 
-    fn get(&self, path: &str) -> Option<Vec<u8>> {
+    fn reader(&self, path: &str) -> Option<impl Read + use<>> {
         let (url, auth) = self.request(false, path);
-        let mut resp = Self::authorize(self.agent.get(&url), auth).call().ok()?;
-        if resp.status() != 200 {
-            return None;
-        }
+        let resp = Self::authorize(self.agent.get(&url), auth).call().ok()?;
+        (resp.status() == 200).then(|| resp.into_body().into_reader())
+    }
+
+    fn get(&self, path: &str) -> Option<Vec<u8>> {
         let mut buf = Vec::new();
-        resp.body_mut().as_reader().read_to_end(&mut buf).ok()?;
+        self.reader(path)?.read_to_end(&mut buf).ok()?;
         Some(buf)
     }
 

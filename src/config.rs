@@ -47,7 +47,7 @@ pub struct WorkspaceConfig {
 pub struct CacheConfig {
     /// Local cache directory. Defaults to `$XDG_CACHE_HOME/giant`.
     pub dir: Option<String>,
-    /// HTTP cache base URL (`GET`/`PUT` of `ac/<key>` and `cas/<hash>`).
+    /// HTTP cache base URL (`GET`/`PUT` of `ac/<key>` and `cas/<hash>.zst`).
     pub remote: Option<String>,
     /// Upload to the remote cache. Defaults to true; set false for read-only.
     pub upload: Option<bool>,

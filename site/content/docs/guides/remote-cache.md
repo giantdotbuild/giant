@@ -41,10 +41,11 @@ instead of `giant cache gc`.
 
 ## The protocol
 
-It's plain HTTP: `GET` and `PUT` of `ac/<key>` for task results and `cas/<hash>` for file
-contents. Any server that handles that works too, like nginx with WebDAV, and in a bucket the
-objects use the same paths. It isn't Bazel's remote cache protocol, so a Bazel cache server
-won't work as is.
+It's plain HTTP: `GET` and `PUT` of `ac/<key>` for task results and `cas/<hash>.zst` for file
+contents, compressed with zstd. Any server that handles that works too, like nginx with WebDAV,
+and in a bucket the objects use the same paths. It isn't Bazel's remote cache protocol, so a
+Bazel cache server won't work as is. giant before 0.2.8 stored blobs uncompressed: newer
+versions still read those, older ones miss on blobs stored compressed.
 
 ## How clients behave
 

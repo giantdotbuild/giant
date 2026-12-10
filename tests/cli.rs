@@ -650,6 +650,19 @@ fn remote_cache_shares_between_machines() {
     assert!(!r.stdout.contains("ran-"), "{}", r.all());
     assert_eq!(b.read("out/count.txt"), "1\n");
 
+    // Blobs travel compressed. Caches from before that still restore.
+    let blobs = files_under(&remote.path().join("new/dir/cas"));
+    assert!(!blobs.is_empty() && blobs.iter().all(|p| p.extension().is_some_and(|e| e == "zst")), "{blobs:?}");
+    for blob in blobs {
+        let plain = zstd::decode_all(fs::File::open(&blob).unwrap()).unwrap();
+        fs::write(blob.with_extension(""), plain).unwrap();
+        fs::remove_file(blob).unwrap();
+    }
+    let old = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
+    let r = with_remote(&old, "s3cret");
+    assert!(!r.stdout.contains("ran-"), "{}", r.all());
+    assert_eq!(old.read("out/count.txt"), "1\n");
+
     // The read-only token gets hits but can't upload; GIANT_CACHE_UPLOAD=0 stops it trying.
     let c = Project::new(&[("giant.toml", CACHED), ("src/a.txt", "a\n")]);
     assert!(!with_remote(&c, "reader").stdout.contains("ran-"));
@@ -658,6 +671,16 @@ fn remote_cache_shares_between_machines() {
     c.write("src/a.txt", "cc\n");
     let r = Run::from(remote_cmd(&c, "reader").env("GIANT_CACHE_UPLOAD", "0").output().unwrap()).ok();
     assert!(r.stdout.contains("ran-") && !r.stderr.contains("upload failed"), "{}", r.all());
+}
+
+fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
+    fs::read_dir(dir)
+        .unwrap()
+        .flat_map(|e| {
+            let p = e.unwrap().path();
+            if p.is_dir() { files_under(&p) } else { vec![p] }
+        })
+        .collect()
 }
 
 fn quiet(mut c: Command) -> Command {

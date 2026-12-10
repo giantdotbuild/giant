@@ -1,7 +1,7 @@
 //! `giant cache serve`: a small HTTP server for a shared remote cache.
 //!
 //! It speaks the same layout the client uses (`GET`/`PUT` of `ac/<aa>/<key>.json`
-//! and `cas/<aa>/<hash>`), verifies blob hashes on upload, and optionally
+//! and `cas/<aa>/<hash>.zst`), verifies blob hashes on upload, and optionally
 //! requires bearer tokens: one for reading and writing, one for reading only.
 //! It also holds sccache's entries and Gradle's HTTP build cache.
 
@@ -51,7 +51,11 @@ fn valid_path(p: &str) -> bool {
     let segs: Vec<&str> = p.split('/').collect();
     let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
     match segs.as_slice() {
-        ["cas", shard, name] => hex(shard) && hex(name) && name.starts_with(shard),
+        // Compressed blobs are named `.zst`.
+        ["cas", shard, name] => {
+            let name = name.strip_suffix(".zst").unwrap_or(name);
+            hex(shard) && hex(name) && name.starts_with(shard)
+        }
         ["ac", shard, name] => hex(shard) && name.strip_suffix(".json").is_some_and(|n| hex(n) && n.starts_with(shard)),
         // sccache's WebDAV backend, with `SCCACHE_WEBDAV_ENDPOINT=<server>/sccache`.
         ["sccache", ".sccache_check"] => true,
@@ -150,9 +154,15 @@ fn handle(stream: TcpStream, dir: &Path, tokens: &Tokens) -> Result<()> {
             let parent = file.parent().context("path has no parent")?;
             std::fs::create_dir_all(parent)?;
             let tmp = parent.join(format!(".tmp-{}-{}", std::process::id(), files::unique()));
-            let stored = store_body(&mut req.body, &tmp).and_then(|hash| {
+            let stored = files::write_hashed(&mut req.body, &tmp).and_then(|hash| {
                 let cas = req.path.strip_prefix("cas/").and_then(|p| p.split('/').nth(1));
-                let ok = cas.is_none_or(|name| hash == name);
+                let ok = cas.is_none_or(|name| match name.strip_suffix(".zst") {
+                    Some(name) => std::fs::File::open(&tmp)
+                        .and_then(zstd::Decoder::new)
+                        .and_then(files::hash_reader)
+                        .is_ok_and(|h| h == name),
+                    None => hash == name,
+                });
                 if ok {
                     std::fs::rename(&tmp, &file)?;
                 }
@@ -170,29 +180,6 @@ fn handle(stream: TcpStream, dir: &Path, tokens: &Tokens) -> Result<()> {
     }
 }
 
-/// Streams the body to `tmp` and returns its hash, without holding it in memory.
-fn store_body(body: &mut impl Read, tmp: &Path) -> Result<String> {
-    let mut out = std::io::BufWriter::new(std::fs::File::create(tmp)?);
-    let mut hasher = blake3::Hasher::new();
-    std::io::copy(body, &mut Tee(&mut out, &mut hasher))?;
-    out.flush()?;
-    Ok(hasher.finalize().to_hex().to_string())
-}
-
-/// Writes to both: the file and the hasher.
-struct Tee<'a, A, B>(&'a mut A, &'a mut B);
-
-impl<A: Write, B: Write> Write for Tee<'_, A, B> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.write_all(buf)?;
-        self.1.write_all(buf)?;
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +190,8 @@ mod tests {
         assert!(valid_path("ac/ab/ab12.json"));
         assert!(!valid_path("cas/ab/../../etc/passwd"));
         assert!(!valid_path("cas/ab/cd12"));
+        assert!(valid_path("cas/ab/abcdef.zst"));
+        assert!(!valid_path("cas/ab/abcdef.gz"));
         assert!(!valid_path("ac/ab/ab12"));
         assert!(!valid_path("other/ab/ab"));
         assert!(valid_path("sccache/b/e/f/bef611"));
@@ -244,6 +233,15 @@ mod tests {
         let shard = tmp.path().join("cas").join(&hash[..2]);
         let names: Vec<_> = std::fs::read_dir(&shard).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, [std::ffi::OsString::from(&hash)], "no temporary files left");
+
+        // Compressed blobs are checked against the hash of what they hold.
+        let zst = zstd::encode_all(&b"hi"[..], 3).unwrap();
+        let put = |name: &str| {
+            format!("PUT /cas/{}/{name}.zst HTTP/1.1\r\nContent-Length: {}\r\n\r\n", &name[..2], zst.len())
+        };
+        assert_eq!(exchange(tmp.path(), none(), &put(&bad), &zst), "HTTP/1.1 400 Bad Request");
+        assert_eq!(exchange(tmp.path(), none(), &put(&hash), &zst), "HTTP/1.1 201 Created");
+        assert_eq!(std::fs::read(shard.join(format!("{hash}.zst"))).unwrap(), zst);
 
         // Gradle's HTTP build cache: flat keys, stored in shards, and Basic auth with the token as password.
         let entry = "PUT /gradle/0a1b2c HTTP/1.1\r\nContent-Length: 2\r\n\r\n";
